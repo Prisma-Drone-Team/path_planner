@@ -31,7 +31,7 @@ path_planner_node:
     workspace_y_min: -1.0
     workspace_y_max: 15.0
     workspace_z_min: 1.0
-    workspace_z_max: 5.0
+    workspace_z_max: 2.0
     
     # Visualization parameters
     enable_visualization: true
