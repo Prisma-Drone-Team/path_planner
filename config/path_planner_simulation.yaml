@@ -16,6 +16,9 @@ path_planner_node:
     planning_timeout: 5.0        # Maximum time for planning in seconds
     robot_radius: 0.7           # Robot radius for collision checking (meters) - match trajectory_planner
     verbose_planning: true      # Enable verbose OMPL output for debugging
+    rrt_range: 2.0              # Maximum distance for RRT connections (smaller = more segments)
+    optimization_delta: 0.1     # Path optimization step size (smaller = less aggressive optimization, more segments)
+    max_replan_attempts: 5      # Maximum number of replan attempts before requesting new goal
     
     # Collision checking parameters
     collision_check_rate: 5.0   # Hz - frequency of collision checking

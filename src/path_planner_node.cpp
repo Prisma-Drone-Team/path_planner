@@ -6,7 +6,8 @@ PathPlannerNode::PathPlannerNode()
       odometry_received_(false), 
       octomap_received_(false),
       path_being_executed_(false),
-      planner_status_("IDLE") {
+      planner_status_("IDLE"),
+      current_replan_attempts_(0) {
     
     // Declare parameters
     declare_parameters();
@@ -22,6 +23,10 @@ PathPlannerNode::PathPlannerNode()
     
     planning_timeout_ = this->get_parameter("planning_timeout").as_double();
     robot_radius_ = this->get_parameter("robot_radius").as_double();
+    rrt_range_ = this->get_parameter("rrt_range").as_double();
+    optimization_delta_ = this->get_parameter("optimization_delta").as_double();
+    max_replan_attempts_ = this->get_parameter("max_replan_attempts").as_int();
+    current_replan_attempts_ = 0;
     workspace_x_min_ = this->get_parameter("workspace_x_min").as_double();
     workspace_x_max_ = this->get_parameter("workspace_x_max").as_double();
     workspace_y_min_ = this->get_parameter("workspace_y_min").as_double();
@@ -50,10 +55,14 @@ PathPlannerNode::PathPlannerNode()
     // Set robot geometry (sphere)
     planner_->set_robot_geometry(static_cast<float>(robot_radius_));
     
-    // Set verbose mode
-    planner_->set_verbose(verbose_planning_ ? 1 : 0);
-
-    // Initialize workspace bounds
+    // Set RRT range for path resolution
+    planner_->set_rrt_range(rrt_range_);
+    
+    // Set optimization delta for less aggressive optimization
+    planner_->set_optimization_delta(optimization_delta_);
+    
+    // Set verbose if enabled
+    planner_->set_verbose(verbose_planning_ ? 1 : 0);    // Initialize workspace bounds
     double x_bounds[2] = {workspace_x_min_, workspace_x_max_};
     double y_bounds[2] = {workspace_y_min_, workspace_y_max_};
     double z_bounds[2] = {workspace_z_min_, workspace_z_max_};
@@ -111,14 +120,17 @@ void PathPlannerNode::declare_parameters() {
 
     // Planning parameters
     this->declare_parameter("planning_timeout", 5.0);
-    this->declare_parameter("robot_radius", 0.3);
-    this->declare_parameter("workspace_x_min", -10.0);
-    this->declare_parameter("workspace_x_max", 10.0);
-    this->declare_parameter("workspace_y_min", -10.0);
-    this->declare_parameter("workspace_y_max", 10.0);
-    this->declare_parameter("workspace_z_min", 0.0);
+    this->declare_parameter("robot_radius", 0.7);
+    this->declare_parameter("workspace_x_min", -1.0);
+    this->declare_parameter("workspace_x_max", 19.5);
+    this->declare_parameter("workspace_y_min", -1.0);
+    this->declare_parameter("workspace_y_max", 15.0);
+    this->declare_parameter("workspace_z_min", 1.0);
     this->declare_parameter("workspace_z_max", 5.0);
-    this->declare_parameter("verbose_planning", false);
+    this->declare_parameter("verbose_planning", true);
+    this->declare_parameter("rrt_range", 2.0);  // Maximum distance for RRT connections
+    this->declare_parameter("optimization_delta", 0.1);  // Path optimization step size
+    this->declare_parameter("max_replan_attempts", 5);  // Maximum replan attempts
     
     // Collision checking parameters
     this->declare_parameter("collision_check_rate", 5.0);  // Hz
@@ -192,6 +204,37 @@ void PathPlannerNode::status_timer_callback() {
 }
 
 void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pose) {
+    // Check if this is a new goal (reset replan counter)
+    bool is_new_goal = (current_goal_.position.x != goal_pose.position.x || 
+                       current_goal_.position.y != goal_pose.position.y || 
+                       current_goal_.position.z != goal_pose.position.z);
+    
+    if (is_new_goal) {
+        current_replan_attempts_ = 0;
+        RCLCPP_INFO(get_logger(), "New goal received, resetting replan counter");
+    } else {
+        // This is a replan attempt, check if we've exceeded the limit
+        if (current_replan_attempts_ >= max_replan_attempts_) {
+            RCLCPP_WARN(get_logger(), "Maximum replan attempts (%d) exceeded. Clearing goal.", max_replan_attempts_);
+            
+            // Clear the current goal
+            current_goal_.position.x = 0.0;
+            current_goal_.position.y = 0.0;
+            current_goal_.position.z = 0.0;
+            current_replan_attempts_ = 0;
+            
+            // Publish empty path to stop trajectory execution
+            nav_msgs::msg::Path empty_path;
+            empty_path.header.stamp = this->get_clock()->now();
+            empty_path.header.frame_id = "map";
+            path_pub_->publish(empty_path);
+            
+            planner_status_ = "MAX_REPLAN_EXCEEDED";
+            RCLCPP_WARN(get_logger(), "Send a new goal via: ros2 topic pub /move_base_simple/goal geometry_msgs/msg/PoseStamped ...");
+            return;
+        }
+    }
+    
     planner_status_ = "PLANNING";
     current_goal_ = goal_pose;  // Save current goal for replanning
     
@@ -212,6 +255,9 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
     RCLCPP_INFO(get_logger(), "Planning path from [%.3f, %.3f, %.3f] to [%.3f, %.3f, %.3f]", 
                 start_pose.position.x, start_pose.position.y, start_pose.position.z,
                 goal_pose_planner.position.x, goal_pose_planner.position.y, goal_pose_planner.position.z);
+    
+    RCLCPP_INFO(get_logger(), "Workspace bounds: x[%.3f, %.3f], y[%.3f, %.3f], z[%.3f, %.3f]",
+                x_bounds[0], x_bounds[1], y_bounds[0], y_bounds[1], z_bounds[0], z_bounds[1]);
 
     int result = planner_->plan(planning_timeout_, x_bounds, y_bounds, z_bounds, raw_poses, optimized_poses);
 
@@ -232,6 +278,20 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
     } else {
         // Planning failed
         RCLCPP_WARN(get_logger(), "Path planning failed with result: %d", result);
+        
+        // Clear the current goal since planning failed
+        current_goal_.position.x = 0.0;
+        current_goal_.position.y = 0.0;
+        current_goal_.position.z = 0.0;
+        current_replan_attempts_ = 0;  // Reset replan counter
+        
+        // Publish empty path to stop any trajectory execution
+        nav_msgs::msg::Path empty_path;
+        empty_path.header.stamp = this->get_clock()->now();
+        empty_path.header.frame_id = "map";
+        path_pub_->publish(empty_path);
+        
+        RCLCPP_INFO(get_logger(), "Published empty path due to planning failure. Please provide a new goal.");
         
         if (result == -1) {
             planner_status_ = "PLANNING_FAILED_SETUP";
@@ -341,13 +401,24 @@ void PathPlannerNode::publish_collision_marker(const geometry_msgs::msg::Point& 
 }
 
 void PathPlannerNode::collision_check_timer_callback() {
-    if (!enable_collision_checking_ || !path_being_executed_ || !octomap_received_) {
+    if (!enable_collision_checking_ || !path_being_executed_ || !octomap_received_ || !odometry_received_) {
         return;
     }
     
-    // Check if current path is still valid
-    if (!check_path_validity(current_path_)) {
-        RCLCPP_WARN(get_logger(), "Collision detected! Requesting replan and stopping trajectory.");
+    // Don't check for collisions if we've exceeded max replan attempts
+    if (planner_status_ == "MAX_REPLAN_EXCEEDED") {
+        return;
+    }
+    
+    // Find the closest waypoint to current drone position
+    int closest_waypoint_idx = find_closest_waypoint_index();
+    if (closest_waypoint_idx < 0) {
+        return; // No valid waypoint found
+    }
+    
+    // Check path validity starting from the closest waypoint (from current drone position)
+    if (!check_path_validity_from_current_position(current_path_, closest_waypoint_idx)) {
+        RCLCPP_WARN(get_logger(), "Collision detected ahead from current position! Requesting replan and stopping trajectory.");
         request_replan();
     }
 }
@@ -416,30 +487,140 @@ void PathPlannerNode::request_replan() {
     // Stop current trajectory execution
     path_being_executed_ = false;
     current_path_.clear();
-    planner_status_ = "STOPPED";
     
-    // Publish empty path to clear trajectory interpolator
+    // Increment replan counter
+    current_replan_attempts_++;
+    
+    // Publish empty path to clear trajectory interpolator temporarily
     nav_msgs::msg::Path empty_path;
     empty_path.header.stamp = this->get_clock()->now();
-    empty_path.header.frame_id = "map";  // Use map frame
+    empty_path.header.frame_id = "map";
     path_pub_->publish(empty_path);
     
-    RCLCPP_INFO(get_logger(), "Sent empty path to stop trajectory interpolator");
+    RCLCPP_INFO(get_logger(), "Collision detected! Replan attempt %d/%d", current_replan_attempts_, max_replan_attempts_);
+    planner_status_ = "REPLANNING";
     
     // Wait a bit, then start replanning to the same goal
     auto replan_timer = this->create_wall_timer(
         std::chrono::milliseconds(500), 
         [this]() {
-            if (!current_goal_.position.x == 0.0 && !current_goal_.position.y == 0.0 && !current_goal_.position.z == 0.0) {
-                RCLCPP_INFO(get_logger(), "Starting automatic replan to goal [%.3f, %.3f, %.3f]", 
-                           current_goal_.position.x, current_goal_.position.y, current_goal_.position.z);
+            if (current_goal_.position.x != 0.0 || current_goal_.position.y != 0.0 || current_goal_.position.z != 0.0) {
+                RCLCPP_INFO(get_logger(), "Starting replan attempt %d to goal [%.3f, %.3f, %.3f]", 
+                           current_replan_attempts_, current_goal_.position.x, current_goal_.position.y, current_goal_.position.z);
                 plan_path_to_goal(current_goal_);
             }
         }
     );
     
-    // Cancel the timer after one execution
-    replan_timer->cancel();
+    // Store the timer as a member variable and cancel it after one execution
+    replan_timer_ = replan_timer;
+    
+    // Cancel the timer after a short delay to ensure it executes once
+    auto cancel_timer = this->create_wall_timer(
+        std::chrono::milliseconds(1000),
+        [this]() {
+            if (replan_timer_) {
+                replan_timer_->cancel();
+                replan_timer_.reset();
+            }
+        }
+    );
+    
+    // Cancel the cancel timer after one execution
+    auto self_cancel_timer = cancel_timer;
+    auto cancel_cancel_timer = this->create_wall_timer(
+        std::chrono::milliseconds(1100),
+        [self_cancel_timer]() {
+            self_cancel_timer->cancel();
+        }
+    );
+}
+
+int PathPlannerNode::find_closest_waypoint_index() {
+    if (current_path_.empty() || !odometry_received_) {
+        return -1;
+    }
+    
+    int closest_idx = -1;
+    double min_distance = std::numeric_limits<double>::max();
+    
+    for (size_t i = 0; i < current_path_.size(); i++) {
+        double dx = current_path_[i].position.x - current_pose_.position.x;
+        double dy = current_path_[i].position.y - current_pose_.position.y;
+        double dz = current_path_[i].position.z - current_pose_.position.z;
+        double distance = sqrt(dx*dx + dy*dy + dz*dz);
+        
+        if (distance < min_distance) {
+            min_distance = distance;
+            closest_idx = static_cast<int>(i);
+        }
+    }
+    
+    RCLCPP_DEBUG(get_logger(), "Closest waypoint: %d at distance %.3f m", closest_idx, min_distance);
+    return closest_idx;
+}
+
+bool PathPlannerNode::check_path_validity_from_current_position(const std::vector<POSE>& path, int closest_waypoint_idx) {
+    if (path.empty() || !planner_ || closest_waypoint_idx < 0 || closest_waypoint_idx >= static_cast<int>(path.size())) {
+        return false;
+    }
+    
+    double step = collision_check_step_;
+    
+    // Start checking from current drone position to the closest waypoint
+    POSE current_drone_pose;
+    current_drone_pose.position.x = current_pose_.position.x;
+    current_drone_pose.position.y = current_pose_.position.y;
+    current_drone_pose.position.z = current_pose_.position.z;
+    
+    // Check from current position to closest waypoint
+    POSE target_wp = path[closest_waypoint_idx];
+    
+    double dx = target_wp.position.x - current_drone_pose.position.x;
+    double dy = target_wp.position.y - current_drone_pose.position.y;
+    double dz = target_wp.position.z - current_drone_pose.position.z;
+    double segment_length = sqrt(dx*dx + dy*dy + dz*dz);
+    
+    if (segment_length > 0) {
+        // Normalize direction
+        dx /= segment_length;
+        dy /= segment_length;
+        dz /= segment_length;
+        
+        // Check points along the segment from current position to closest waypoint
+        double distance = 0.0;
+        while (distance < segment_length) {
+            double check_x = current_drone_pose.position.x + dx * distance;
+            double check_y = current_drone_pose.position.y + dy * distance;
+            double check_z = current_drone_pose.position.z + dz * distance;
+            
+            // Create state for collision checking
+            double state[3] = {check_x, check_y, check_z};
+            
+            // Check collision
+            bool is_valid = planner_->check_state(state);
+            
+            // Publish visualization marker if enabled
+            if (enable_visualization_) {
+                geometry_msgs::msg::Point marker_point;
+                marker_point.x = check_x;
+                marker_point.y = check_y;
+                marker_point.z = check_z;
+                publish_collision_marker(marker_point, !is_valid);
+            }
+            
+            if (!is_valid) {
+                RCLCPP_WARN(get_logger(), "Collision detected at point [%.3f, %.3f, %.3f] from current position to waypoint %d", 
+                           check_x, check_y, check_z, closest_waypoint_idx);
+                return false;
+            }
+            
+            distance += step;
+        }
+    }
+    
+    // Then check the remaining path from closest waypoint onwards
+    return check_path_validity(path, closest_waypoint_idx);
 }
 
 int main(int argc, char* argv[]) {

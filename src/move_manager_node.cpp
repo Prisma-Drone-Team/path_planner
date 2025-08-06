@@ -318,9 +318,9 @@ void MoveManagerNode::handle_takeoff_command(const std::vector<std::string>& par
     geometry_msgs::msg::Pose takeoff_pose;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        takeoff_pose = current_pose_;
+        takeoff_pose = current_pose_;  // Keep current orientation
     }
-    takeoff_pose.position.z = takeoff_altitude_;
+    takeoff_pose.position.z = takeoff_altitude_;  // Only change altitude
 
     // Create direct path for takeoff and send to traj_interp
     nav_msgs::msg::Path takeoff_path = create_direct_path(takeoff_pose);
@@ -345,10 +345,10 @@ void MoveManagerNode::handle_land_command(const std::vector<std::string>& parts)
     geometry_msgs::msg::Pose land_pose;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        land_pose = current_pose_;
+        land_pose = current_pose_;  // Keep current orientation
     }
-    land_pose.position.z = 0.0; // Land at ground level
-    
+    land_pose.position.z = 0.0; // Only change altitude to land at ground level
+
     // Create direct path for landing and send to traj_interp
     nav_msgs::msg::Path land_path = create_direct_path(land_pose);
     traj_interp_path_pub_->publish(land_path);

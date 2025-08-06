@@ -146,6 +146,14 @@ class PATH_PLANNER {
                 _verbose = true;
         }
 
+        void set_rrt_range(double range) {
+            _rrt_range = range;
+        }
+
+        void set_optimization_delta(double delta) {
+            _delta = delta;
+        }
+
         void set_random_start_state () {
             _random_start_state = true;
             _start_state_set = true;
@@ -194,6 +202,7 @@ class PATH_PLANNER {
 		bool _verbose = false;
         bool _rgeometry_set = false;
         double _delta = 0.2; //Todo: make a param
+        double _rrt_range = 2.0; // Maximum distance for RRT connections
 
         ob::StateSpacePtr _space;
   		ob::SpaceInformationPtr _si;

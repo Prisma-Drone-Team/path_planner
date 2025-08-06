@@ -34,6 +34,7 @@ private:
     // Timer for status publishing
     rclcpp::TimerBase::SharedPtr status_timer_;
     rclcpp::TimerBase::SharedPtr collision_check_timer_;
+    rclcpp::TimerBase::SharedPtr replan_timer_;
 
     // Path planner instance
     std::unique_ptr<PATH_PLANNER> planner_;
@@ -46,6 +47,7 @@ private:
     bool octomap_received_;
     bool path_being_executed_;
     std::string planner_status_;
+    int current_replan_attempts_;  // Counter for current goal replan attempts
 
     // Parameters
     std::string path_topic_;
@@ -58,6 +60,9 @@ private:
     
     double planning_timeout_;
     double robot_radius_;
+    double rrt_range_;
+    double optimization_delta_;
+    int max_replan_attempts_;
     double workspace_x_min_, workspace_x_max_;
     double workspace_y_min_, workspace_y_max_;
     double workspace_z_min_, workspace_z_max_;
@@ -86,5 +91,7 @@ private:
     void declare_parameters();
     void publish_collision_marker(const geometry_msgs::msg::Point& point, bool is_collision);
     bool check_path_validity(const std::vector<POSE>& path, int start_idx = 0);
+    bool check_path_validity_from_current_position(const std::vector<POSE>& path, int closest_waypoint_idx);
+    int find_closest_waypoint_index();
     void request_replan();
 };

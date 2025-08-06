@@ -183,6 +183,12 @@ void PATH_PLANNER::init( const double * xbounds, const double * ybounds, const d
 
     _planner = ob::PlannerPtr(new og::RRTstar(_si));    
     
+    // Set RRT connection range for finer path resolution
+    if (auto rrt = std::dynamic_pointer_cast<og::RRTstar>(_planner)) {
+        rrt->setRange(_rrt_range);
+        std::cout << "RRT range set to " << _rrt_range << " meters" << std::endl;
+    }
+    
 	std::cout << "---Planner initialized!---" << std::endl;
 }
 
@@ -274,15 +280,21 @@ int PATH_PLANNER::plan(const double & max_t, const double * xbounds, const doubl
     }
 
     //-3: goal state not valid
+    std::cout << "Checking goal bounds: goal=(" << _goal.position.x << "," << _goal.position.y << "," << _goal.position.z << ")" << std::endl;
+    std::cout << "Bounds: x[" << xbounds[0] << "," << xbounds[1] << "], y[" << ybounds[0] << "," << ybounds[1] << "], z[" << zbounds[0] << "," << zbounds[1] << "]" << std::endl;
+    
     if( _goal.position.x < xbounds[0] || _goal.position.x > xbounds[1]) {
+        std::cout << "Goal X coordinate " << _goal.position.x << " outside bounds [" << xbounds[0] << "," << xbounds[1] << "]" << std::endl;
         return -3;
     }
     
     if( _goal.position.y < ybounds[0] || _goal.position.y > ybounds[1]) {
+        std::cout << "Goal Y coordinate " << _goal.position.y << " outside bounds [" << ybounds[0] << "," << ybounds[1] << "]" << std::endl;
         return -3;
     }
     
     if( _goal.position.z < zbounds[0] || _goal.position.z > zbounds[1]) {
+        std::cout << "Goal Z coordinate " << _goal.position.z << " outside bounds [" << zbounds[0] << "," << zbounds[1] << "]" << std::endl;
         return -3;
     }
 
