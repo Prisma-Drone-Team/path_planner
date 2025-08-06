@@ -42,6 +42,7 @@ private:
     // Current state
     geometry_msgs::msg::Pose current_pose_;
     geometry_msgs::msg::Pose current_goal_;
+    geometry_msgs::msg::Pose collision_position_;  // Position where collision was detected for replan start
     std::vector<POSE> current_path_;
     bool odometry_received_;
     bool octomap_received_;

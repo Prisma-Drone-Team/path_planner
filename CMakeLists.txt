@@ -30,7 +30,8 @@ find_package(Boost REQUIRED COMPONENTS
 
 # Include directories
 include_directories(include 
-  /opt/ros/humble/include/ompl-1.6
+  /opt/ros/humble/include/ompl-1.6 # classic ROS2 path
+  /usr/local/include/ompl-1.6 # jetson onboard pc 
   ${Eigen3_INCLUDE_DIRS}
 )
 
@@ -102,32 +103,8 @@ target_link_libraries(path_planner_node
   Boost::thread
 )
 
-# Add move manager node executable
-add_executable(move_manager_node 
-  src/move_manager_node.cpp
-)
-
-ament_target_dependencies(move_manager_node 
-  rclcpp 
-  nav_msgs 
-  geometry_msgs 
-  std_msgs 
-  tf2 
-  tf2_ros 
-  tf2_geometry_msgs
-)
-
-target_include_directories(move_manager_node PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/${PROJECT_NAME}>
-  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
-)
-
-target_link_libraries(move_manager_node 
-  ${geometry_msgs_LIBRARIES}
-)
-
 # Install targets
-install(TARGETS path_planner_node move_manager_node
+install(TARGETS path_planner_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -147,7 +124,6 @@ install(DIRECTORY include/${PROJECT_NAME}/
 install(DIRECTORY 
   launch
   config
-  rviz
   DESTINATION share/${PROJECT_NAME}
   OPTIONAL
 )

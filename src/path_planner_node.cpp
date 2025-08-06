@@ -213,8 +213,9 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         current_replan_attempts_ = 0;
         RCLCPP_INFO(get_logger(), "New goal received, resetting replan counter");
     } else {
-        // This is a replan attempt, check if we've exceeded the limit
-        if (current_replan_attempts_ >= max_replan_attempts_) {
+        // This is a replan attempt, increment counter and check limit
+        current_replan_attempts_++;
+        if (current_replan_attempts_ > max_replan_attempts_) {
             RCLCPP_WARN(get_logger(), "Maximum replan attempts (%d) exceeded. Clearing goal.", max_replan_attempts_);
             
             // Clear the current goal
@@ -233,12 +234,14 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
             RCLCPP_WARN(get_logger(), "Send a new goal via: ros2 topic pub /move_base_simple/goal geometry_msgs/msg/PoseStamped ...");
             return;
         }
+        RCLCPP_INFO(get_logger(), "Replan attempt %d/%d", current_replan_attempts_, max_replan_attempts_);
     }
     
     planner_status_ = "PLANNING";
     current_goal_ = goal_pose;  // Save current goal for replanning
     
     // Convert current pose and goal to planner format
+    // Always use current_pose_ as start (not collision_position_)
     POSE start_pose = geometry_pose_to_planner_pose(current_pose_);
     POSE goal_pose_planner = geometry_pose_to_planner_pose(goal_pose);
 
@@ -473,6 +476,13 @@ bool PathPlannerNode::check_path_validity(const std::vector<POSE>& path, int sta
             if (!is_valid) {
                 RCLCPP_WARN(get_logger(), "Collision detected at point [%.3f, %.3f, %.3f] on segment %zu->%zu", 
                            check_x, check_y, check_z, i, i+1);
+                
+                // Save collision position for replan start
+                collision_position_.position.x = current_pose_.position.x;  // Use current drone position as replan start
+                collision_position_.position.y = current_pose_.position.y;
+                collision_position_.position.z = current_pose_.position.z;
+                collision_position_.orientation = current_pose_.orientation;
+                
                 return false;
             }
             
@@ -488,52 +498,23 @@ void PathPlannerNode::request_replan() {
     path_being_executed_ = false;
     current_path_.clear();
     
-    // Increment replan counter
-    current_replan_attempts_++;
-    
     // Publish empty path to clear trajectory interpolator temporarily
     nav_msgs::msg::Path empty_path;
     empty_path.header.stamp = this->get_clock()->now();
     empty_path.header.frame_id = "map";
     path_pub_->publish(empty_path);
     
-    RCLCPP_INFO(get_logger(), "Collision detected! Replan attempt %d/%d", current_replan_attempts_, max_replan_attempts_);
-    planner_status_ = "REPLANNING";
+    RCLCPP_INFO(get_logger(), "Collision detected! Requesting replan from collision position.");
     
-    // Wait a bit, then start replanning to the same goal
-    auto replan_timer = this->create_wall_timer(
-        std::chrono::milliseconds(500), 
-        [this]() {
-            if (current_goal_.position.x != 0.0 || current_goal_.position.y != 0.0 || current_goal_.position.z != 0.0) {
-                RCLCPP_INFO(get_logger(), "Starting replan attempt %d to goal [%.3f, %.3f, %.3f]", 
-                           current_replan_attempts_, current_goal_.position.x, current_goal_.position.y, current_goal_.position.z);
-                plan_path_to_goal(current_goal_);
-            }
-        }
-    );
-    
-    // Store the timer as a member variable and cancel it after one execution
-    replan_timer_ = replan_timer;
-    
-    // Cancel the timer after a short delay to ensure it executes once
-    auto cancel_timer = this->create_wall_timer(
-        std::chrono::milliseconds(1000),
-        [this]() {
-            if (replan_timer_) {
-                replan_timer_->cancel();
-                replan_timer_.reset();
-            }
-        }
-    );
-    
-    // Cancel the cancel timer after one execution
-    auto self_cancel_timer = cancel_timer;
-    auto cancel_cancel_timer = this->create_wall_timer(
-        std::chrono::milliseconds(1100),
-        [self_cancel_timer]() {
-            self_cancel_timer->cancel();
-        }
-    );
+    // Start replanning immediately using the saved collision position
+    if (current_goal_.position.x != 0.0 || current_goal_.position.y != 0.0 || current_goal_.position.z != 0.0) {
+        RCLCPP_INFO(get_logger(), "Starting replan from collision position [%.3f, %.3f, %.3f] to goal [%.3f, %.3f, %.3f]", 
+                   collision_position_.position.x, collision_position_.position.y, collision_position_.position.z,
+                   current_goal_.position.x, current_goal_.position.y, current_goal_.position.z);
+        plan_path_to_goal(current_goal_);
+    } else {
+        RCLCPP_WARN(get_logger(), "No valid goal for replan");
+    }
 }
 
 int PathPlannerNode::find_closest_waypoint_index() {
@@ -612,6 +593,13 @@ bool PathPlannerNode::check_path_validity_from_current_position(const std::vecto
             if (!is_valid) {
                 RCLCPP_WARN(get_logger(), "Collision detected at point [%.3f, %.3f, %.3f] from current position to waypoint %d", 
                            check_x, check_y, check_z, closest_waypoint_idx);
+                
+                // Save collision position for replan start
+                collision_position_.position.x = current_pose_.position.x;  // Use current drone position as replan start
+                collision_position_.position.y = current_pose_.position.y;
+                collision_position_.position.z = current_pose_.position.z;
+                collision_position_.orientation = current_pose_.orientation;
+                
                 return false;
             }
             
