@@ -1,0 +1,90 @@
+#pragma once
+
+#include <rclcpp/rclcpp.hpp>
+#include <nav_msgs/msg/path.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
+#include <std_msgs/msg/string.hpp>
+#include <octomap_msgs/msg/octomap.hpp>
+#include <visualization_msgs/msg/marker.hpp>
+#include <octomap/OcTree.h>
+#include <octomap_msgs/conversions.h>
+
+#include "planner.h"
+#include <memory>
+#include <vector>
+
+class PathPlannerNode : public rclcpp::Node {
+public:
+    PathPlannerNode();
+
+private:
+    // ROS 2 subscribers
+    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
+    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odometry_sub_;
+    rclcpp::Subscription<octomap_msgs::msg::Octomap>::SharedPtr octomap_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initialpose_sub_;
+
+    // ROS 2 publishers
+    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
+    rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr collision_marker_pub_;
+
+    // Timer for status publishing
+    rclcpp::TimerBase::SharedPtr status_timer_;
+    rclcpp::TimerBase::SharedPtr collision_check_timer_;
+
+    // Path planner instance
+    std::unique_ptr<PATH_PLANNER> planner_;
+
+    // Current state
+    geometry_msgs::msg::Pose current_pose_;
+    geometry_msgs::msg::Pose current_goal_;
+    std::vector<POSE> current_path_;
+    bool odometry_received_;
+    bool octomap_received_;
+    bool path_being_executed_;
+    std::string planner_status_;
+
+    // Parameters
+    std::string path_topic_;
+    std::string status_topic_;
+    std::string collision_marker_topic_;
+    std::string goal_topic_;
+    std::string odometry_topic_;
+    std::string octomap_topic_;
+    std::string initialpose_topic_;
+    
+    double planning_timeout_;
+    double robot_radius_;
+    double workspace_x_min_, workspace_x_max_;
+    double workspace_y_min_, workspace_y_max_;
+    double workspace_z_min_, workspace_z_max_;
+    double collision_check_rate_;
+    double collision_check_step_;
+    bool verbose_planning_;
+    bool enable_visualization_;
+    bool enable_collision_checking_;
+    std::string visualization_frame_;
+
+    // Octomap storage
+    std::shared_ptr<octomap::OcTree> octomap_;
+
+    // Callback functions
+    void goal_callback(const geometry_msgs::msg::PoseStamped::SharedPtr msg);
+    void odometry_callback(const nav_msgs::msg::Odometry::SharedPtr msg);
+    void octomap_callback(const octomap_msgs::msg::Octomap::SharedPtr msg);
+    void initialpose_callback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg);
+    void status_timer_callback();
+    void collision_check_timer_callback();
+
+    // Helper functions
+    void plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pose);
+    nav_msgs::msg::Path poses_to_path(const std::vector<POSE>& poses);
+    POSE geometry_pose_to_planner_pose(const geometry_msgs::msg::Pose& pose);
+    void declare_parameters();
+    void publish_collision_marker(const geometry_msgs::msg::Point& point, bool is_collision);
+    bool check_path_validity(const std::vector<POSE>& path, int start_idx = 0);
+    void request_replan();
+};

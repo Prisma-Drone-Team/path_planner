@@ -1,0 +1,34 @@
+path_planner_node:
+  ros__parameters:
+    # Real flight parameters (no sim_time)
+    
+    # Topic configuration
+    path_topic: "/trajectory_path"  # Match trajectory_interpolator and move_manager
+    status_topic: "/path_planner/status"
+    collision_marker_topic: "/leo/drone/check_path"  # Match trajectory_planner
+    goal_topic: "/move_base_simple/goal"
+    odometry_topic: "/px4/odometry/out"
+    octomap_topic: "/octomap_binary"
+    initialpose_topic: "/initialpose"
+    
+    # Planning parameters
+    planning_timeout: 8.0        # Increased timeout for real flight
+    robot_radius: 0.4           # Robot radius for collision checking (meters) - real flight value
+    verbose_planning: false     # Disable verbose output for real flight
+    
+    # Collision checking parameters
+    collision_check_rate: 3.0   # Hz - lower frequency for real flight to save CPU
+    collision_check_step: 0.15  # meters - slightly larger step for efficiency
+    enable_collision_checking: true
+    
+    # Workspace bounds (meters) - match trajectory_planner real bounds
+    workspace_x_min: -1.0
+    workspace_x_max: 4.0
+    workspace_y_min: -3.0
+    workspace_y_max: 3.0
+    workspace_z_min: 1.2
+    workspace_z_max: 2.0
+    
+    # Visualization parameters
+    enable_visualization: false  # Disable visualization for real flight
+    visualization_frame: "map"

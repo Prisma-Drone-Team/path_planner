@@ -1,0 +1,451 @@
+#include "path_planner_node.h"
+#include <iostream>
+
+PathPlannerNode::PathPlannerNode() 
+    : Node("path_planner_node"), 
+      odometry_received_(false), 
+      octomap_received_(false),
+      path_being_executed_(false),
+      planner_status_("IDLE") {
+    
+    // Declare parameters
+    declare_parameters();
+
+    // Get parameters
+    path_topic_ = this->get_parameter("path_topic").as_string();
+    status_topic_ = this->get_parameter("status_topic").as_string();
+    collision_marker_topic_ = this->get_parameter("collision_marker_topic").as_string();
+    goal_topic_ = this->get_parameter("goal_topic").as_string();
+    odometry_topic_ = this->get_parameter("odometry_topic").as_string();
+    octomap_topic_ = this->get_parameter("octomap_topic").as_string();
+    initialpose_topic_ = this->get_parameter("initialpose_topic").as_string();
+    
+    planning_timeout_ = this->get_parameter("planning_timeout").as_double();
+    robot_radius_ = this->get_parameter("robot_radius").as_double();
+    workspace_x_min_ = this->get_parameter("workspace_x_min").as_double();
+    workspace_x_max_ = this->get_parameter("workspace_x_max").as_double();
+    workspace_y_min_ = this->get_parameter("workspace_y_min").as_double();
+    workspace_y_max_ = this->get_parameter("workspace_y_max").as_double();
+    workspace_z_min_ = this->get_parameter("workspace_z_min").as_double();
+    workspace_z_max_ = this->get_parameter("workspace_z_max").as_double();
+    collision_check_rate_ = this->get_parameter("collision_check_rate").as_double();
+    collision_check_step_ = this->get_parameter("collision_check_step").as_double();
+    verbose_planning_ = this->get_parameter("verbose_planning").as_bool();
+    enable_visualization_ = this->get_parameter("enable_visualization").as_bool();
+    enable_collision_checking_ = this->get_parameter("enable_collision_checking").as_bool();
+    visualization_frame_ = this->get_parameter("visualization_frame").as_string();
+
+    RCLCPP_INFO(get_logger(), "Path planner initialized with:");
+    RCLCPP_INFO(get_logger(), "  path_topic: %s", path_topic_.c_str());
+    RCLCPP_INFO(get_logger(), "  planning_timeout: %.2f s", planning_timeout_);
+    RCLCPP_INFO(get_logger(), "  robot_radius: %.3f m", robot_radius_);
+    RCLCPP_INFO(get_logger(), "  workspace: [%.1f,%.1f] x [%.1f,%.1f] x [%.1f,%.1f]", 
+                workspace_x_min_, workspace_x_max_, 
+                workspace_y_min_, workspace_y_max_, 
+                workspace_z_min_, workspace_z_max_);
+
+    // Initialize path planner
+    planner_ = std::make_unique<PATH_PLANNER>();
+    
+    // Set robot geometry (sphere)
+    planner_->set_robot_geometry(static_cast<float>(robot_radius_));
+    
+    // Set verbose mode
+    planner_->set_verbose(verbose_planning_ ? 1 : 0);
+
+    // Initialize workspace bounds
+    double x_bounds[2] = {workspace_x_min_, workspace_x_max_};
+    double y_bounds[2] = {workspace_y_min_, workspace_y_max_};
+    double z_bounds[2] = {workspace_z_min_, workspace_z_max_};
+    planner_->init(x_bounds, y_bounds, z_bounds);
+
+    // Initialize publishers
+    path_pub_ = this->create_publisher<nav_msgs::msg::Path>(path_topic_, 10);
+    status_pub_ = this->create_publisher<std_msgs::msg::String>(status_topic_, 10);
+    
+    if (enable_visualization_) {
+        collision_marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>(collision_marker_topic_, 10);
+        RCLCPP_INFO(get_logger(), "Visualization enabled on topic: %s", collision_marker_topic_.c_str());
+    }
+
+    // Initialize subscribers
+    rmw_qos_profile_t qos_profile = rmw_qos_profile_sensor_data;
+    auto qos = rclcpp::QoS(rclcpp::QoSInitialization(qos_profile.history, 5), qos_profile);
+
+    goal_sub_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
+        goal_topic_, 10, std::bind(&PathPlannerNode::goal_callback, this, std::placeholders::_1));
+
+    odometry_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+        odometry_topic_, qos, std::bind(&PathPlannerNode::odometry_callback, this, std::placeholders::_1));
+
+    octomap_sub_ = this->create_subscription<octomap_msgs::msg::Octomap>(
+        octomap_topic_, 10, std::bind(&PathPlannerNode::octomap_callback, this, std::placeholders::_1));
+
+    initialpose_sub_ = this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+        initialpose_topic_, 10, std::bind(&PathPlannerNode::initialpose_callback, this, std::placeholders::_1));
+
+    // Initialize status timer
+    status_timer_ = this->create_wall_timer(
+        std::chrono::seconds(1), std::bind(&PathPlannerNode::status_timer_callback, this));
+    
+    // Initialize collision check timer
+    if (enable_collision_checking_) {
+        auto collision_check_period = std::chrono::milliseconds(static_cast<int>(1000.0 / collision_check_rate_));
+        collision_check_timer_ = this->create_wall_timer(
+            collision_check_period, std::bind(&PathPlannerNode::collision_check_timer_callback, this));
+        RCLCPP_INFO(get_logger(), "Collision checking enabled at %.1f Hz", collision_check_rate_);
+    }
+
+    RCLCPP_INFO(get_logger(), "Path planner node started");
+}
+
+void PathPlannerNode::declare_parameters() {
+    // Topic parameters
+    this->declare_parameter("path_topic", "/trajectory_path");  // Match trajectory_interpolator and move_manager
+    this->declare_parameter("status_topic", "/path_planner/status");
+    this->declare_parameter("collision_marker_topic", "/leo/drone/check_path");  // Match trajectory_planner
+    this->declare_parameter("goal_topic", "/move_base_simple/goal");
+    this->declare_parameter("odometry_topic", "/px4/odometry/out");
+    this->declare_parameter("octomap_topic", "/octomap_binary");
+    this->declare_parameter("initialpose_topic", "/initialpose");
+
+    // Planning parameters
+    this->declare_parameter("planning_timeout", 5.0);
+    this->declare_parameter("robot_radius", 0.3);
+    this->declare_parameter("workspace_x_min", -10.0);
+    this->declare_parameter("workspace_x_max", 10.0);
+    this->declare_parameter("workspace_y_min", -10.0);
+    this->declare_parameter("workspace_y_max", 10.0);
+    this->declare_parameter("workspace_z_min", 0.0);
+    this->declare_parameter("workspace_z_max", 5.0);
+    this->declare_parameter("verbose_planning", false);
+    
+    // Collision checking parameters
+    this->declare_parameter("collision_check_rate", 5.0);  // Hz
+    this->declare_parameter("collision_check_step", 0.1);  // meters between check points
+    this->declare_parameter("enable_collision_checking", true);
+    
+    // Visualization parameters
+    this->declare_parameter("enable_visualization", true);
+    this->declare_parameter("visualization_frame", "map");
+}
+
+void PathPlannerNode::goal_callback(const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+    RCLCPP_INFO(get_logger(), "Received goal: [%.3f, %.3f, %.3f] in frame '%s'", 
+                msg->pose.position.x, msg->pose.position.y, msg->pose.position.z, msg->header.frame_id.c_str());
+
+    if (!odometry_received_) {
+        RCLCPP_WARN(get_logger(), "No odometry received yet, cannot plan path");
+        planner_status_ = "WAITING_ODOMETRY";
+        return;
+    }
+
+    if (!octomap_received_) {
+        RCLCPP_WARN(get_logger(), "No octomap received yet, cannot plan path");
+        planner_status_ = "WAITING_OCTOMAP";
+        return;
+    }
+
+    plan_path_to_goal(msg->pose);
+}
+
+void PathPlannerNode::odometry_callback(const nav_msgs::msg::Odometry::SharedPtr msg) {
+    current_pose_ = msg->pose.pose;
+    
+    if (!odometry_received_) {
+        odometry_received_ = true;
+        RCLCPP_INFO(get_logger(), "First odometry received: [%.3f, %.3f, %.3f]", 
+                    current_pose_.position.x, current_pose_.position.y, current_pose_.position.z);
+    }
+}
+
+void PathPlannerNode::octomap_callback(const octomap_msgs::msg::Octomap::SharedPtr msg) {
+    RCLCPP_INFO(get_logger(), "Received octomap with resolution: %.3f", msg->resolution);
+    
+    // Convert octomap message to octomap::OcTree (using binaryMsgToMap like original)
+    octomap::AbstractOcTree* abstract_tree = octomap_msgs::binaryMsgToMap(*msg);
+    octomap::OcTree* octree = (octomap::OcTree*)abstract_tree;
+    
+    if (octree) {
+        planner_->set_octo_tree(octree);
+        
+        if (!octomap_received_) {
+            octomap_received_ = true;
+            RCLCPP_INFO(get_logger(), "Octomap successfully loaded into planner");
+        }
+    } else {
+        RCLCPP_ERROR(get_logger(), "Failed to convert octomap message");
+    }
+}
+
+void PathPlannerNode::initialpose_callback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg) {
+    current_pose_ = msg->pose.pose;
+    odometry_received_ = true;
+    RCLCPP_INFO(get_logger(), "Initial pose set: [%.3f, %.3f, %.3f]", 
+                current_pose_.position.x, current_pose_.position.y, current_pose_.position.z);
+}
+
+void PathPlannerNode::status_timer_callback() {
+    std_msgs::msg::String status_msg;
+    status_msg.data = planner_status_;
+    status_pub_->publish(status_msg);
+}
+
+void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pose) {
+    planner_status_ = "PLANNING";
+    current_goal_ = goal_pose;  // Save current goal for replanning
+    
+    // Convert current pose and goal to planner format
+    POSE start_pose = geometry_pose_to_planner_pose(current_pose_);
+    POSE goal_pose_planner = geometry_pose_to_planner_pose(goal_pose);
+
+    // Set start and goal states
+    planner_->set_start_state(start_pose);
+    planner_->set_goal_state(goal_pose_planner);
+
+    // Plan path
+    std::vector<POSE> raw_poses, optimized_poses;
+    double x_bounds[2] = {workspace_x_min_, workspace_x_max_};
+    double y_bounds[2] = {workspace_y_min_, workspace_y_max_};
+    double z_bounds[2] = {workspace_z_min_, workspace_z_max_};
+
+    RCLCPP_INFO(get_logger(), "Planning path from [%.3f, %.3f, %.3f] to [%.3f, %.3f, %.3f]", 
+                start_pose.position.x, start_pose.position.y, start_pose.position.z,
+                goal_pose_planner.position.x, goal_pose_planner.position.y, goal_pose_planner.position.z);
+
+    int result = planner_->plan(planning_timeout_, x_bounds, y_bounds, z_bounds, raw_poses, optimized_poses);
+
+    if (result == 1) {
+        // Planning successful
+        RCLCPP_INFO(get_logger(), "Path planning successful! Found path with %zu waypoints (optimized: %zu)", 
+                    raw_poses.size(), optimized_poses.size());
+        
+        // Save current path for collision checking
+        current_path_ = optimized_poses;
+        path_being_executed_ = true;
+        
+        // Convert to ROS path message and publish
+        nav_msgs::msg::Path path_msg = poses_to_path(optimized_poses);
+        path_pub_->publish(path_msg);
+        
+        planner_status_ = "PATH_PUBLISHED";
+    } else {
+        // Planning failed
+        RCLCPP_WARN(get_logger(), "Path planning failed with result: %d", result);
+        
+        if (result == -1) {
+            planner_status_ = "PLANNING_FAILED_SETUP";
+        } else if (result == -3) {
+            planner_status_ = "PLANNING_FAILED_INVALID_GOAL";
+        } else {
+            planner_status_ = "PLANNING_FAILED_NO_SOLUTION";
+        }
+    }
+}
+
+nav_msgs::msg::Path PathPlannerNode::poses_to_path(const std::vector<POSE>& poses) {
+    nav_msgs::msg::Path path_msg;
+    path_msg.header.stamp = this->get_clock()->now();
+    path_msg.header.frame_id = "map";  // Path planner works in map frame
+
+    for (const auto& pose : poses) {
+        geometry_msgs::msg::PoseStamped pose_stamped;
+        pose_stamped.header.stamp = path_msg.header.stamp;
+        pose_stamped.header.frame_id = "map";  // Each pose also needs frame_id
+        
+        pose_stamped.pose.position.x = pose.position.x;
+        pose_stamped.pose.position.y = pose.position.y;
+        pose_stamped.pose.position.z = pose.position.z;
+        
+        pose_stamped.pose.orientation.w = pose.orientation.w;
+        pose_stamped.pose.orientation.x = pose.orientation.x;
+        pose_stamped.pose.orientation.y = pose.orientation.y;
+        pose_stamped.pose.orientation.z = pose.orientation.z;
+        
+        path_msg.poses.push_back(pose_stamped);
+    }
+
+    RCLCPP_INFO(get_logger(), "Publishing path with %zu waypoints in '%s' frame", 
+                path_msg.poses.size(), path_msg.header.frame_id.c_str());
+
+    return path_msg;
+}
+
+POSE PathPlannerNode::geometry_pose_to_planner_pose(const geometry_msgs::msg::Pose& pose) {
+    POSE planner_pose;
+    
+    planner_pose.position.x = pose.position.x;
+    planner_pose.position.y = pose.position.y;
+    planner_pose.position.z = pose.position.z;
+    
+    // Ensure quaternion is normalized
+    double norm = sqrt(pose.orientation.w * pose.orientation.w + 
+                      pose.orientation.x * pose.orientation.x + 
+                      pose.orientation.y * pose.orientation.y + 
+                      pose.orientation.z * pose.orientation.z);
+    
+    if (norm > 0.0) {
+        planner_pose.orientation.w = pose.orientation.w / norm;
+        planner_pose.orientation.x = pose.orientation.x / norm;
+        planner_pose.orientation.y = pose.orientation.y / norm;
+        planner_pose.orientation.z = pose.orientation.z / norm;
+    } else {
+        // Default to identity quaternion if invalid
+        planner_pose.orientation.w = 1.0;
+        planner_pose.orientation.x = 0.0;
+        planner_pose.orientation.y = 0.0;
+        planner_pose.orientation.z = 0.0;
+    }
+    
+    return planner_pose;
+}
+
+void PathPlannerNode::publish_collision_marker(const geometry_msgs::msg::Point& point, bool is_collision) {
+    if (!enable_visualization_ || !collision_marker_pub_) {
+        return;
+    }
+
+    visualization_msgs::msg::Marker marker;
+    marker.header.frame_id = visualization_frame_;
+    marker.header.stamp = this->now();
+    marker.ns = "collision_check";
+    marker.id = static_cast<int>(this->now().nanoseconds() % 10000); // Unique ID
+    marker.type = visualization_msgs::msg::Marker::SPHERE;
+    marker.action = visualization_msgs::msg::Marker::ADD;
+    
+    marker.pose.position = point;
+    marker.pose.orientation.w = 1.0;
+    
+    // Larger markers for better visibility
+    marker.scale.x = 0.3;
+    marker.scale.y = 0.3;
+    marker.scale.z = 0.3;
+    
+    if (is_collision) {
+        // Red for collision points
+        marker.color.r = 1.0;
+        marker.color.g = 0.0;
+        marker.color.b = 0.0;
+        marker.color.a = 0.8;
+    } else {
+        // Blue for free space points
+        marker.color.r = 0.0;
+        marker.color.g = 0.0;
+        marker.color.b = 1.0;
+        marker.color.a = 0.6;
+    }
+    
+    marker.lifetime = rclcpp::Duration::from_seconds(1.0);
+    
+    collision_marker_pub_->publish(marker);
+}
+
+void PathPlannerNode::collision_check_timer_callback() {
+    if (!enable_collision_checking_ || !path_being_executed_ || !octomap_received_) {
+        return;
+    }
+    
+    // Check if current path is still valid
+    if (!check_path_validity(current_path_)) {
+        RCLCPP_WARN(get_logger(), "Collision detected! Requesting replan and stopping trajectory.");
+        request_replan();
+    }
+}
+
+bool PathPlannerNode::check_path_validity(const std::vector<POSE>& path, int start_idx) {
+    if (path.empty() || !planner_) {
+        return false;
+    }
+    
+    double step = collision_check_step_;
+    
+    for (size_t i = start_idx; i < path.size() - 1; i++) {
+        // Get current and next waypoint
+        POSE current_wp = path[i];
+        POSE next_wp = path[i + 1];
+        
+        // Calculate direction vector
+        double dx = next_wp.position.x - current_wp.position.x;
+        double dy = next_wp.position.y - current_wp.position.y;
+        double dz = next_wp.position.z - current_wp.position.z;
+        double segment_length = sqrt(dx*dx + dy*dy + dz*dz);
+        
+        if (segment_length == 0) continue;
+        
+        // Normalize direction
+        dx /= segment_length;
+        dy /= segment_length;
+        dz /= segment_length;
+        
+        // Check points along the segment
+        double distance = 0.0;
+        while (distance < segment_length) {
+            double check_x = current_wp.position.x + dx * distance;
+            double check_y = current_wp.position.y + dy * distance;
+            double check_z = current_wp.position.z + dz * distance;
+            
+            // Create state for collision checking
+            double state[3] = {check_x, check_y, check_z};
+            
+            // Check collision
+            bool is_valid = planner_->check_state(state);
+            
+            // Publish visualization marker if enabled
+            if (enable_visualization_) {
+                geometry_msgs::msg::Point marker_point;
+                marker_point.x = check_x;
+                marker_point.y = check_y;
+                marker_point.z = check_z;
+                publish_collision_marker(marker_point, !is_valid);
+            }
+            
+            if (!is_valid) {
+                RCLCPP_WARN(get_logger(), "Collision detected at point [%.3f, %.3f, %.3f] on segment %zu->%zu", 
+                           check_x, check_y, check_z, i, i+1);
+                return false;
+            }
+            
+            distance += step;
+        }
+    }
+    
+    return true;
+}
+
+void PathPlannerNode::request_replan() {
+    // Stop current trajectory execution
+    path_being_executed_ = false;
+    current_path_.clear();
+    planner_status_ = "STOPPED";
+    
+    // Publish empty path to clear trajectory interpolator
+    nav_msgs::msg::Path empty_path;
+    empty_path.header.stamp = this->get_clock()->now();
+    empty_path.header.frame_id = "map";  // Use map frame
+    path_pub_->publish(empty_path);
+    
+    RCLCPP_INFO(get_logger(), "Sent empty path to stop trajectory interpolator");
+    
+    // Wait a bit, then start replanning to the same goal
+    auto replan_timer = this->create_wall_timer(
+        std::chrono::milliseconds(500), 
+        [this]() {
+            if (!current_goal_.position.x == 0.0 && !current_goal_.position.y == 0.0 && !current_goal_.position.z == 0.0) {
+                RCLCPP_INFO(get_logger(), "Starting automatic replan to goal [%.3f, %.3f, %.3f]", 
+                           current_goal_.position.x, current_goal_.position.y, current_goal_.position.z);
+                plan_path_to_goal(current_goal_);
+            }
+        }
+    );
+    
+    // Cancel the timer after one execution
+    replan_timer->cancel();
+}
+
+int main(int argc, char* argv[]) {
+    rclcpp::init(argc, argv);
+    auto node = std::make_shared<PathPlannerNode>();
+    rclcpp::spin(node);
+    rclcpp::shutdown();
+    return 0;
+}
