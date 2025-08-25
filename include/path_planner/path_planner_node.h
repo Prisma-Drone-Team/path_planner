@@ -28,6 +28,8 @@ private:
 
     // ROS 2 publishers
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
+    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr raw_path_pub_;        // NEW: Raw RRT path without optimization
+    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr optimized_path_pub_;  // NEW: Optimized path before resampling
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
     rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr collision_marker_pub_;
 
@@ -52,6 +54,8 @@ private:
 
     // Parameters
     std::string path_topic_;
+    std::string raw_path_topic_;        // NEW: Topic for raw RRT path
+    std::string optimized_path_topic_;  // NEW: Topic for optimized path
     std::string status_topic_;
     std::string collision_marker_topic_;
     std::string goal_topic_;
@@ -95,4 +99,8 @@ private:
     bool check_path_validity_from_current_position(const std::vector<POSE>& path, int closest_waypoint_idx);
     int find_closest_waypoint_index();
     void request_replan();
+    
+    // Landing-specific collision checking functions
+    bool is_vertical_landing_movement(const POSE& current_wp, const POSE& next_wp);
+    bool check_landing_zone_safety(double x, double y, double z);
 };

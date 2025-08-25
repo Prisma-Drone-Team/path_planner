@@ -5,6 +5,8 @@ path_planner_node:
     
     # Topic configuration
     path_topic: "/trajectory_path"  # Match trajectory_interpolator and move_manager
+    raw_path_topic: "/path_planner/raw_path"        # NEW: Raw RRT path visualization
+    optimized_path_topic: "/path_planner/optimized_path"  # NEW: Optimized path visualization
     status_topic: "/path_planner/status"
     collision_marker_topic: "/leo/drone/check_path"  # Match trajectory_planner
     goal_topic: "/move_base_simple/goal"

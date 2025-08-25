@@ -1,5 +1,6 @@
 #include "path_planner_node.h"
 #include <iostream>
+#include <cmath>
 
 PathPlannerNode::PathPlannerNode() 
     : Node("path_planner_node"), 
@@ -14,6 +15,8 @@ PathPlannerNode::PathPlannerNode()
 
     // Get parameters
     path_topic_ = this->get_parameter("path_topic").as_string();
+    raw_path_topic_ = this->get_parameter("raw_path_topic").as_string();
+    optimized_path_topic_ = this->get_parameter("optimized_path_topic").as_string();
     status_topic_ = this->get_parameter("status_topic").as_string();
     collision_marker_topic_ = this->get_parameter("collision_marker_topic").as_string();
     goal_topic_ = this->get_parameter("goal_topic").as_string();
@@ -42,6 +45,8 @@ PathPlannerNode::PathPlannerNode()
 
     RCLCPP_INFO(get_logger(), "Path planner initialized with:");
     RCLCPP_INFO(get_logger(), "  path_topic: %s", path_topic_.c_str());
+    RCLCPP_INFO(get_logger(), "  raw_path_topic: %s", raw_path_topic_.c_str());
+    RCLCPP_INFO(get_logger(), "  optimized_path_topic: %s", optimized_path_topic_.c_str());
     RCLCPP_INFO(get_logger(), "  planning_timeout: %.2f s", planning_timeout_);
     RCLCPP_INFO(get_logger(), "  robot_radius: %.3f m", robot_radius_);
     RCLCPP_INFO(get_logger(), "  workspace: [%.1f,%.1f] x [%.1f,%.1f] x [%.1f,%.1f]", 
@@ -70,6 +75,8 @@ PathPlannerNode::PathPlannerNode()
 
     // Initialize publishers
     path_pub_ = this->create_publisher<nav_msgs::msg::Path>(path_topic_, 10);
+    raw_path_pub_ = this->create_publisher<nav_msgs::msg::Path>(raw_path_topic_, 10);
+    optimized_path_pub_ = this->create_publisher<nav_msgs::msg::Path>(optimized_path_topic_, 10);
     status_pub_ = this->create_publisher<std_msgs::msg::String>(status_topic_, 10);
     
     if (enable_visualization_) {
@@ -111,6 +118,8 @@ PathPlannerNode::PathPlannerNode()
 void PathPlannerNode::declare_parameters() {
     // Topic parameters
     this->declare_parameter("path_topic", "/trajectory_path");  // Match trajectory_interpolator and move_manager
+    this->declare_parameter("raw_path_topic", "/path_planner/raw_path");     // NEW: Raw RRT path
+    this->declare_parameter("optimized_path_topic", "/path_planner/optimized_path");  // NEW: Optimized path
     this->declare_parameter("status_topic", "/path_planner/status");
     this->declare_parameter("collision_marker_topic", "/leo/drone/check_path");  // Match trajectory_planner
     this->declare_parameter("goal_topic", "/move_base_simple/goal");
@@ -266,17 +275,25 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
 
     if (result == 1) {
         // Planning successful
-        RCLCPP_INFO(get_logger(), "Path planning successful! Found path with %zu waypoints (optimized: %zu)", 
+        RCLCPP_INFO(get_logger(), "Path planning successful! Found raw path with %zu waypoints, optimized: %zu", 
                     raw_poses.size(), optimized_poses.size());
+        
+        // 1. Publish raw RRT path (red)
+        nav_msgs::msg::Path raw_path_msg = poses_to_path(raw_poses);
+        raw_path_pub_->publish(raw_path_msg);
+        
+        // 2. Publish optimized path (yellow) 
+        nav_msgs::msg::Path optimized_path_msg = poses_to_path(optimized_poses);
+        optimized_path_pub_->publish(optimized_path_msg);
+        
+        // 3. Publish optimized path to trajectory interpolator (green) - traj_interp will do the resampling
+        nav_msgs::msg::Path final_path_msg = poses_to_path(optimized_poses);
+        path_pub_->publish(final_path_msg);
         
         // Save current path for collision checking
         current_path_ = optimized_poses;
         path_being_executed_ = true;
-        
-        // Convert to ROS path message and publish
-        nav_msgs::msg::Path path_msg = poses_to_path(optimized_poses);
-        path_pub_->publish(path_msg);
-        
+
         planner_status_ = "PATH_PUBLISHED";
     } else {
         // Planning failed
@@ -419,6 +436,20 @@ void PathPlannerNode::collision_check_timer_callback() {
         return; // No valid waypoint found
     }
     
+    // Before collision detection, check if this is a landing movement
+    POSE current_drone_pose;
+    current_drone_pose.position.x = current_pose_.position.x;
+    current_drone_pose.position.y = current_pose_.position.y;
+    current_drone_pose.position.z = current_pose_.position.z;
+    
+    POSE target_wp = current_path_[closest_waypoint_idx];
+    bool is_landing_movement = is_vertical_landing_movement(current_drone_pose, target_wp);
+    
+    if (is_landing_movement) {
+        RCLCPP_INFO(get_logger(), "Landing movement detected - skipping collision detection, allowing descent");
+        return; // Skip collision detection for landing movements
+    }
+    
     // Check path validity starting from the closest waypoint (from current drone position)
     if (!check_path_validity_from_current_position(current_path_, closest_waypoint_idx)) {
         RCLCPP_WARN(get_logger(), "Collision detected ahead from current position! Requesting replan and stopping trajectory.");
@@ -474,16 +505,27 @@ bool PathPlannerNode::check_path_validity(const std::vector<POSE>& path, int sta
             }
             
             if (!is_valid) {
-                RCLCPP_WARN(get_logger(), "Collision detected at point [%.3f, %.3f, %.3f] on segment %zu->%zu", 
-                           check_x, check_y, check_z, i, i+1);
+                // Special handling for landing: check if we're descending vertically
+                bool is_landing_movement = is_vertical_landing_movement(current_wp, next_wp);
                 
-                // Save collision position for replan start
-                collision_position_.position.x = current_pose_.position.x;  // Use current drone position as replan start
-                collision_position_.position.y = current_pose_.position.y;
-                collision_position_.position.z = current_pose_.position.z;
-                collision_position_.orientation = current_pose_.orientation;
-                
-                return false;
+                if (is_landing_movement) {
+                    // For landing movements, skip collision detection completely
+                    RCLCPP_INFO(get_logger(), "Landing movement detected - skipping collision check and continuing descent");
+                    distance += step;
+                    continue;
+                } else {
+                    // Normal movement - any collision stops the path
+                    RCLCPP_WARN(get_logger(), "Collision detected at point [%.3f, %.3f, %.3f] on segment %zu->%zu", 
+                               check_x, check_y, check_z, i, i+1);
+                    
+                    // Save collision position for replan start
+                    collision_position_.position.x = current_pose_.position.x;  // Use current drone position as replan start
+                    collision_position_.position.y = current_pose_.position.y;
+                    collision_position_.position.z = current_pose_.position.z;
+                    collision_position_.orientation = current_pose_.orientation;
+                    
+                    return false;
+                }
             }
             
             distance += step;
@@ -591,16 +633,27 @@ bool PathPlannerNode::check_path_validity_from_current_position(const std::vecto
             }
             
             if (!is_valid) {
-                RCLCPP_WARN(get_logger(), "Collision detected at point [%.3f, %.3f, %.3f] from current position to waypoint %d", 
-                           check_x, check_y, check_z, closest_waypoint_idx);
+                // Special handling for landing: check if we're descending vertically
+                bool is_landing_movement = is_vertical_landing_movement(current_drone_pose, target_wp);
                 
-                // Save collision position for replan start
-                collision_position_.position.x = current_pose_.position.x;  // Use current drone position as replan start
-                collision_position_.position.y = current_pose_.position.y;
-                collision_position_.position.z = current_pose_.position.z;
-                collision_position_.orientation = current_pose_.orientation;
-                
-                return false;
+                if (is_landing_movement) {
+                    // For landing movements, skip collision detection completely
+                    RCLCPP_INFO(get_logger(), "Landing movement detected from current position - skipping collision check and continuing descent");
+                    distance += step;
+                    continue;
+                } else {
+                    // Normal movement - any collision stops the path
+                    RCLCPP_WARN(get_logger(), "Collision detected at point [%.3f, %.3f, %.3f] from current position to waypoint %d", 
+                               check_x, check_y, check_z, closest_waypoint_idx);
+                    
+                    // Save collision position for replan start
+                    collision_position_.position.x = current_pose_.position.x;  // Use current drone position as replan start
+                    collision_position_.position.y = current_pose_.position.y;
+                    collision_position_.position.z = current_pose_.position.z;
+                    collision_position_.orientation = current_pose_.orientation;
+                    
+                    return false;
+                }
             }
             
             distance += step;
@@ -609,6 +662,89 @@ bool PathPlannerNode::check_path_validity_from_current_position(const std::vecto
     
     // Then check the remaining path from closest waypoint onwards
     return check_path_validity(path, closest_waypoint_idx);
+}
+
+bool PathPlannerNode::is_vertical_landing_movement(
+    const POSE& current_wp,
+    const POSE& next_wp)
+{
+    // Calculate movement vector
+    double dx = next_wp.position.x - current_wp.position.x;
+    double dy = next_wp.position.y - current_wp.position.y;
+    double dz = next_wp.position.z - current_wp.position.z;
+    
+    // Calculate horizontal and vertical distances
+    double horizontal_distance = sqrt(dx * dx + dy * dy);
+    double vertical_distance = abs(dz);
+    
+    // Consider it a vertical landing movement if:
+    // 1. Moving downward (negative dz)
+    // 2. Vertical component is dominant (more than 2x horizontal)
+    // 3. Target altitude is low (below 2 meters, typical landing zone)
+    const double vertical_threshold_ratio = 2.0;
+    const double landing_altitude_threshold = 2.0;
+    
+    return (dz < 0) && 
+           (vertical_distance > vertical_threshold_ratio * horizontal_distance) &&
+           (next_wp.position.z < landing_altitude_threshold);
+}
+
+bool PathPlannerNode::check_landing_zone_safety(double x, double y, double z)
+{
+    // Define landing zone dimensions (drone size + safety margin)
+    const double landing_zone_radius = 1.0;  // meters, conservative for safety
+    const double vertical_check_steps = 20;   // Number of vertical checks
+    
+    // Calculate the height range to check (from target to current)
+    double check_height_min = z;
+    double check_height_max = current_pose_.position.z;
+    double height_step = (check_height_max - check_height_min) / vertical_check_steps;
+    
+    // Check multiple points within the landing zone cylinder
+    const int radial_points = 8;  // Points around circumference
+    const int radial_rings = 3;   // Concentric rings to check
+    
+    // Check center column first
+    for (int h = 0; h <= vertical_check_steps; h++) {
+        double check_z = check_height_min + h * height_step;
+        
+        // Check center point
+        double state[3] = {x, y, check_z};
+        
+        if (!planner_->check_state(state)) {
+            RCLCPP_WARN(get_logger(), "Landing zone unsafe: obstacle at center [%.2f, %.2f, %.2f]", 
+                       x, y, check_z);
+            return false;
+        }
+    }
+    
+    // Check radial points in landing zone
+    for (int ring = 1; ring <= radial_rings; ring++) {
+        double ring_radius = (landing_zone_radius * ring) / radial_rings;
+        
+        for (int point = 0; point < radial_points; point++) {
+            double angle = (2.0 * M_PI * point) / radial_points;
+            double check_x = x + ring_radius * cos(angle);
+            double check_y = y + ring_radius * sin(angle);
+            
+            // Check this radial point at multiple heights
+            for (int h = 0; h <= vertical_check_steps; h++) {
+                double check_z = check_height_min + h * height_step;
+                
+                double state[3] = {check_x, check_y, check_z};
+                
+                if (!planner_->check_state(state)) {
+                    RCLCPP_DEBUG(get_logger(), "Landing zone obstacle at [%.2f, %.2f, %.2f] (ring %d)", 
+                               check_x, check_y, check_z, ring);
+                    return false;
+                }
+            }
+        }
+    }
+    
+    RCLCPP_INFO(get_logger(), "Landing zone safe: cleared cylinder radius %.1fm from [%.2f, %.2f] down to %.2f", 
+               landing_zone_radius, x, y, z);
+    return true;
 }
 
 int main(int argc, char* argv[]) {
