@@ -229,3 +229,18 @@ source install/setup.bash
 - Uses only core path planning methods from `trajectory_planner`
 - Optimized for PX4 drones with ENU coordinates
 - Modular design allows easy algorithm swapping
+
+## License
+
+This path planning system is part of the Drone Manager package.
+
+### Authors
+- **Simone D'Angelo** - simone.dangelo@unina.it
+- **Francesca Pagano** - francesca.pagano@unina.it  
+- **Vincenzo Scognamiglio** - vincenzo.scognamiglio2@unina.it
+
+**PRISMA LAB** - University of Naples Federico II
+
+---
+
+**Note**: This system is designed for research and development purposes. Always follow local aviation regulations and safety guidelines when operating autonomous vehicles.
