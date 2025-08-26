@@ -68,7 +68,8 @@ path_planner_node:
   ros__parameters:
     # Planning
     planning_timeout: 10.0        # Planning timeout (s)
-    robot_radius: 0.5            # Robot radius for collisions (m)
+    robot_radius: 0.7            # Base robot radius for collisions (m)
+    safety_margin: 0.3           # Additional safety margin (m) - TOTAL: 1.0m
     max_replan_attempts: 5       # Maximum replan attempts
     
     # OMPL Algorithm
@@ -125,6 +126,33 @@ std::vector<geometry_msgs::msg::PoseStamped> resample_path(path, 0.4);
 - Improves trajectory stability
 - More precise movement control
 
+## 🛡️ Safety Improvements
+
+### Enhanced Collision Avoidance
+The path planner now includes multiple layers of safety:
+
+**Safety Margin System**:
+- **Base robot radius**: Physical drone size (0.7m default)
+- **Safety margin**: Additional buffer zone (0.3-0.5m)
+- **Effective radius**: Combined safety zone (1.0-1.2m total)
+
+**Configuration Examples**:
+```yaml
+# Conservative (Real Flight)
+robot_radius: 0.7
+safety_margin: 0.5    # Total: 1.2m safety zone
+
+# Balanced (Simulation)  
+robot_radius: 0.7
+safety_margin: 0.3    # Total: 1.0m safety zone
+```
+
+**Benefits**:
+- ✅ **Prevents trajectory deviation collisions**: Accounts for drone drift from planned path
+- ✅ **Wind compensation**: Larger safety zone handles wind disturbances
+- ✅ **Control lag tolerance**: Buffers for response delays
+- ✅ **Sensor uncertainty**: Compensates for localization errors
+
 ## System Integration
 
 The path planner integrates with:
@@ -162,7 +190,25 @@ ros2 launch path_planner path_planner.launch.py \
 ### Planning Failed Error 0
 - Check workspace bounds
 - Verify octomap: `ros2 topic echo /octomap_binary`
-- Reduce `robot_radius` if space is too tight
+- Reduce `safety_margin` if space is too tight
+- Adjust `robot_radius` for tighter spaces
+
+### Collision Despite Clear Path (FIXED)
+- ✅ **Safety margin system**: Prevents trajectory deviation collisions
+- ✅ **Effective radius**: `robot_radius + safety_margin` used for planning
+- ✅ **Configurable safety**: Adjust margin based on environment
+
+**Safety Tuning**:
+```yaml
+# Tight spaces
+safety_margin: 0.2
+
+# Open areas  
+safety_margin: 0.5
+
+# Windy conditions
+safety_margin: 0.7
+```
 
 ### Infinite Replan Loop (SOLVED)
 - ✅ Implemented 5-attempt limit

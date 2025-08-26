@@ -65,6 +65,7 @@ private:
     
     double planning_timeout_;
     double robot_radius_;
+    double safety_margin_;
     double rrt_range_;
     double optimization_delta_;
     int max_replan_attempts_;

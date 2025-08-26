@@ -26,6 +26,7 @@ PathPlannerNode::PathPlannerNode()
     
     planning_timeout_ = this->get_parameter("planning_timeout").as_double();
     robot_radius_ = this->get_parameter("robot_radius").as_double();
+    safety_margin_ = this->get_parameter("safety_margin").as_double();
     rrt_range_ = this->get_parameter("rrt_range").as_double();
     optimization_delta_ = this->get_parameter("optimization_delta").as_double();
     max_replan_attempts_ = this->get_parameter("max_replan_attempts").as_int();
@@ -49,6 +50,8 @@ PathPlannerNode::PathPlannerNode()
     RCLCPP_INFO(get_logger(), "  optimized_path_topic: %s", optimized_path_topic_.c_str());
     RCLCPP_INFO(get_logger(), "  planning_timeout: %.2f s", planning_timeout_);
     RCLCPP_INFO(get_logger(), "  robot_radius: %.3f m", robot_radius_);
+    RCLCPP_INFO(get_logger(), "  safety_margin: %.3f m", safety_margin_);
+    RCLCPP_INFO(get_logger(), "  effective_radius: %.3f m", robot_radius_ + safety_margin_);
     RCLCPP_INFO(get_logger(), "  workspace: [%.1f,%.1f] x [%.1f,%.1f] x [%.1f,%.1f]", 
                 workspace_x_min_, workspace_x_max_, 
                 workspace_y_min_, workspace_y_max_, 
@@ -57,8 +60,9 @@ PathPlannerNode::PathPlannerNode()
     // Initialize path planner
     planner_ = std::make_unique<PATH_PLANNER>();
     
-    // Set robot geometry (sphere)
-    planner_->set_robot_geometry(static_cast<float>(robot_radius_));
+    // Set robot geometry (sphere) with safety margin included
+    double effective_radius = robot_radius_ + safety_margin_;
+    planner_->set_robot_geometry(static_cast<float>(effective_radius));
     
     // Set RRT range for path resolution
     planner_->set_rrt_range(rrt_range_);
@@ -130,6 +134,7 @@ void PathPlannerNode::declare_parameters() {
     // Planning parameters
     this->declare_parameter("planning_timeout", 5.0);
     this->declare_parameter("robot_radius", 0.7);
+    this->declare_parameter("safety_margin", 0.3); // Additional safety margin around robot
     this->declare_parameter("workspace_x_min", -1.0);
     this->declare_parameter("workspace_x_max", 19.5);
     this->declare_parameter("workspace_y_min", -1.0);
