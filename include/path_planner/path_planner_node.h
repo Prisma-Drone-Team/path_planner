@@ -6,6 +6,7 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <octomap_msgs/msg/octomap.hpp>
 #include <visualization_msgs/msg/marker.hpp>
 #include <octomap/OcTree.h>
@@ -25,6 +26,7 @@ private:
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odometry_sub_;
     rclcpp::Subscription<octomap_msgs::msg::Octomap>::SharedPtr octomap_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initialpose_sub_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr teleop_active_sub_;
 
     // ROS 2 publishers
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
@@ -49,6 +51,7 @@ private:
     bool odometry_received_;
     bool octomap_received_;
     bool path_being_executed_;
+    bool teleop_active_;           // Track if teleop mode is active
     std::string planner_status_;
     int current_replan_attempts_;  // Counter for current goal replan attempts
 
@@ -87,6 +90,7 @@ private:
     void odometry_callback(const nav_msgs::msg::Odometry::SharedPtr msg);
     void octomap_callback(const octomap_msgs::msg::Octomap::SharedPtr msg);
     void initialpose_callback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg);
+    void teleop_active_callback(const std_msgs::msg::Bool::SharedPtr msg);
     void status_timer_callback();
     void collision_check_timer_callback();
 

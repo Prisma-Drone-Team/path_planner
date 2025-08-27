@@ -7,6 +7,7 @@ PathPlannerNode::PathPlannerNode()
       odometry_received_(false), 
       octomap_received_(false),
       path_being_executed_(false),
+      teleop_active_(false),
       planner_status_("IDLE"),
       current_replan_attempts_(0) {
     
@@ -104,6 +105,9 @@ PathPlannerNode::PathPlannerNode()
     initialpose_sub_ = this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
         initialpose_topic_, 10, std::bind(&PathPlannerNode::initialpose_callback, this, std::placeholders::_1));
 
+    teleop_active_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+        "/move_manager/teleop_active", 10, std::bind(&PathPlannerNode::teleop_active_callback, this, std::placeholders::_1));
+
     // Initialize status timer
     status_timer_ = this->create_wall_timer(
         std::chrono::seconds(1), std::bind(&PathPlannerNode::status_timer_callback, this));
@@ -166,6 +170,11 @@ void PathPlannerNode::goal_callback(const geometry_msgs::msg::PoseStamped::Share
         return;
     }
 
+    if (teleop_active_) {
+        RCLCPP_WARN(get_logger(), "🎮 Teleop mode active - ignoring goal command");
+        return;
+    }
+
     if (!octomap_received_) {
         RCLCPP_WARN(get_logger(), "No octomap received yet, cannot plan path");
         planner_status_ = "WAITING_OCTOMAP";
@@ -209,6 +218,19 @@ void PathPlannerNode::initialpose_callback(const geometry_msgs::msg::PoseWithCov
     odometry_received_ = true;
     RCLCPP_INFO(get_logger(), "Initial pose set: [%.3f, %.3f, %.3f]", 
                 current_pose_.position.x, current_pose_.position.y, current_pose_.position.z);
+}
+
+void PathPlannerNode::teleop_active_callback(const std_msgs::msg::Bool::SharedPtr msg) {
+    teleop_active_ = msg->data;
+    if (teleop_active_) {
+        RCLCPP_INFO(get_logger(), "🎮 Teleop mode activated - path planning paused");
+        planner_status_ = "TELEOP_ACTIVE";
+    } else {
+        RCLCPP_INFO(get_logger(), "🤖 Autonomous mode activated - path planning resumed");
+        if (planner_status_ == "TELEOP_ACTIVE") {
+            planner_status_ = "IDLE";
+        }
+    }
 }
 
 void PathPlannerNode::status_timer_callback() {
@@ -426,7 +448,7 @@ void PathPlannerNode::publish_collision_marker(const geometry_msgs::msg::Point& 
 }
 
 void PathPlannerNode::collision_check_timer_callback() {
-    if (!enable_collision_checking_ || !path_being_executed_ || !octomap_received_ || !odometry_received_) {
+    if (!enable_collision_checking_ || !path_being_executed_ || !octomap_received_ || !odometry_received_ || teleop_active_) {
         return;
     }
     
