@@ -14,14 +14,17 @@ path_planner_node:
     initialpose_topic: "/initialpose"
     
     # Planning parameters
-    planning_timeout: 10.0
+    planning_timeout: 5.0
     robot_radius: 0.7
-    safety_margin: 0.5          # Higher safety margin for real flight
-    verbose_planning: false
+    safety_margin: 0.3          # Additional safety margin for collision avoidance
+    verbose_planning: true
+    rrt_range: 2.0              # Maximum distance for RRT connections (smaller = more segments)
+    optimization_delta: 0.1     # Path optimization step size (smaller = less aggressive optimization, more segments)
+    max_replan_attempts: 5      # Maximum number of replan attempts before requesting new goal
     
     # Collision checking parameters
-    collision_check_rate: 3.0   # Hz - lower frequency for real flight to save CPU
-    collision_check_step: 0.15  # meters - slightly larger step for efficiency
+    collision_check_rate: 5.0   # Hz - frequency of collision checking
+    collision_check_step: 0.1   # meters - distance between collision check points
     enable_collision_checking: true
     
     # Workspace bounds (meters) - match trajectory_planner real bounds
