@@ -39,3 +39,8 @@ path_planner_node:
     # Visualization parameters
     enable_visualization: true
     visualization_frame: "map"
+
+    # zone dimension
+    Length: 2.0
+    Width: 1.0
+    columns: 4

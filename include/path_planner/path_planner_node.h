@@ -83,6 +83,9 @@ private:
     bool enable_visualization_;
     bool enable_collision_checking_;
     std::string visualization_frame_;
+    double zone_length_; 
+    double zone_width_;  
+    double zone_columns_;   
 
     // Octomap storage
     std::shared_ptr<octomap::OcTree> octomap_;

@@ -44,6 +44,9 @@ PathPlannerNode::PathPlannerNode()
     enable_visualization_ = this->get_parameter("enable_visualization").as_bool();
     enable_collision_checking_ = this->get_parameter("enable_collision_checking").as_bool();
     visualization_frame_ = this->get_parameter("visualization_frame").as_string();
+    zone_length_ = this->get_parameter("length").as_double();
+    zone_width_ = this->get_parameter("width").as_double();
+    zone_columns_ = this->get_parameter("columns").as_double();
 
     RCLCPP_INFO(get_logger(), "Path planner initialized with:");
     RCLCPP_INFO(get_logger(), "  path_topic: %s", path_topic_.c_str());
@@ -322,7 +325,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         else if (current_path_mode_ == "cover") {
             if (!optimized_poses.empty()) {
                 POSE start_pose = optimized_poses.back();
-                auto cover_path = generate_boustrophedon_path(start_pose, 2.0, 1.0, 4, true);
+                auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_, true); // TODO: diamo sempre uno spigolo del rettangolo e dovremmo in qualche modo conoscere le dimensioni
                 for (const auto& pose_stamped : cover_path.poses) {
                     POSE cover_pose = geometry_pose_to_planner_pose(pose_stamped.pose);
                     optimized_poses.push_back(cover_pose);
