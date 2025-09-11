@@ -108,6 +108,9 @@ PathPlannerNode::PathPlannerNode()
     teleop_active_sub_ = this->create_subscription<std_msgs::msg::Bool>(
         "/move_manager/teleop_active", 10, std::bind(&PathPlannerNode::teleop_active_callback, this, std::placeholders::_1));
 
+    path_mode_sub_ = this->create_subscription<std_msgs::msg::String>(
+        "/move_manager/path_mode", 10, std::bind(&PathPlannerNode::path_mode_callback, this, std::placeholders::_1));
+    
     // Initialize status timer
     status_timer_ = this->create_wall_timer(
         std::chrono::seconds(1), std::bind(&PathPlannerNode::status_timer_callback, this));
@@ -220,6 +223,10 @@ void PathPlannerNode::initialpose_callback(const geometry_msgs::msg::PoseWithCov
                 current_pose_.position.x, current_pose_.position.y, current_pose_.position.z);
 }
 
+void PathPlannerNode::path_mode_callback(const std_msgs::msg::String::SharedPtr msg) {
+    current_path_mode_ = msg->data;
+}
+
 void PathPlannerNode::teleop_active_callback(const std_msgs::msg::Bool::SharedPtr msg) {
     teleop_active_ = msg->data;
     if (teleop_active_) {
@@ -301,6 +308,28 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
     int result = planner_->plan(planning_timeout_, x_bounds, y_bounds, z_bounds, raw_poses, optimized_poses);
 
     if (result == 1) {
+
+        if (current_path_mode_ == "circle") {
+            if (!optimized_poses.empty()) {
+                POSE goal_pose = optimized_poses.back();
+                nav_msgs::msg::Path circle_path = generate_circle_path(goal_pose, 1.0, 8); // radius 1m, 8 points
+                for (const auto& pose_stamped : circle_path.poses) {
+                    POSE circle_pose = geometry_pose_to_planner_pose(pose_stamped.pose);
+                    optimized_poses.push_back(circle_pose);
+                }
+            }
+        }  // TODO: manca replanning attivo di questo task 
+        else if (current_path_mode_ == "cover") {
+            if (!optimized_poses.empty()) {
+                POSE start_pose = optimized_poses.back();
+                auto cover_path = generate_boustrophedon_path(start_pose, 2.0, 1.0, 4, true);
+                for (const auto& pose_stamped : cover_path.poses) {
+                    POSE cover_pose = geometry_pose_to_planner_pose(pose_stamped.pose);
+                    optimized_poses.push_back(cover_pose);
+                }
+            }
+        } // TODO: manca replanning attivo di questo task
+
         // Planning successful
         RCLCPP_INFO(get_logger(), "Path planning successful! Found raw path with %zu waypoints, optimized: %zu", 
                     raw_poses.size(), optimized_poses.size());
@@ -348,6 +377,104 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
             planner_status_ = "PLANNING_FAILED_NO_SOLUTION";
         }
     }
+}
+
+nav_msgs::msg::Path PathPlannerNode::generate_boustrophedon_path(
+        const POSE& start_pose,
+        double length,    // lunghezza del rettangolo (asse principale, direzione dei segmenti)
+        double width,     // larghezza del rettangolo (asse ortogonale, per i passaggi)
+        int n_rows,       // numero di righe (colonne di copertura)
+        bool horizontal)  // true → segmenti lungo x, false → segmenti lungo y
+{
+    nav_msgs::msg::Path path;
+    path.header.stamp = this->get_clock()->now();
+    path.header.frame_id = "map";
+
+    if (n_rows < 1) return path;
+
+    double rowSpacing = (n_rows > 1) ? (width / (n_rows - 1)) : 0.0;
+
+    for (int row = 0; row < n_rows; ++row) {
+        geometry_msgs::msg::PoseStamped p_start, p_end;
+        p_start.header = path.header;
+        p_end.header   = path.header;
+
+        if (horizontal) {
+            double y_offset = start_pose.position.y + row * rowSpacing;
+
+            p_start.pose.position.x = (row % 2 == 0) 
+                                        ? start_pose.position.x 
+                                        : start_pose.position.x + length;
+            p_end.pose.position.x   = (row % 2 == 0) 
+                                        ? start_pose.position.x + length 
+                                        : start_pose.position.x;
+
+            p_start.pose.position.y = y_offset;
+            p_end.pose.position.y   = y_offset;
+
+            p_start.pose.position.z = start_pose.position.z;
+            p_end.pose.position.z   = start_pose.position.z;
+
+        } else {
+            double x_offset = start_pose.position.x + row * rowSpacing;
+
+            p_start.pose.position.y = (row % 2 == 0) 
+                                        ? start_pose.position.y 
+                                        : start_pose.position.y + length;
+            p_end.pose.position.y   = (row % 2 == 0) 
+                                        ? start_pose.position.y + length 
+                                        : start_pose.position.y;
+
+            p_start.pose.position.x = x_offset;
+            p_end.pose.position.x   = x_offset;
+
+            p_start.pose.position.z = start_pose.position.z;
+            p_end.pose.position.z   = start_pose.position.z;
+        }
+
+        p_start.pose.orientation.w = start_pose.orientation.w;
+        p_start.pose.orientation.x = start_pose.orientation.x;
+        p_start.pose.orientation.y = start_pose.orientation.y;
+        p_start.pose.orientation.z = start_pose.orientation.z;
+
+        p_end.pose.orientation.w   = start_pose.orientation.w;
+        p_end.pose.orientation.x   = start_pose.orientation.x;
+        p_end.pose.orientation.y   = start_pose.orientation.y;
+        p_end.pose.orientation.z   = start_pose.orientation.z;
+
+        if (row == 0) {
+            path.poses.push_back(p_start);
+        }
+        path.poses.push_back(p_end);
+    }
+
+    return path;
+}
+
+nav_msgs::msg::Path PathPlannerNode::generate_circle_path(const POSE& center, double radius, int n_points) {
+    nav_msgs::msg::Path circle_path;
+    circle_path.header.stamp = this->get_clock()->now();
+    circle_path.header.frame_id = "map";
+
+    for (int i = 0; i < n_points; ++i) {
+        double theta = 2.0 * M_PI * i / n_points;
+        geometry_msgs::msg::PoseStamped pose_stamped;
+        pose_stamped.header = circle_path.header;
+        pose_stamped.pose.position.x = center.position.x + radius * cos(theta);
+        pose_stamped.pose.position.y = center.position.y + radius * sin(theta);
+        pose_stamped.pose.position.z = center.position.z;
+
+        pose_stamped.pose.orientation.w = center.orientation.w;
+        pose_stamped.pose.orientation.x = center.orientation.x;
+        pose_stamped.pose.orientation.y = center.orientation.y;
+        pose_stamped.pose.orientation.z = center.orientation.z;
+        circle_path.poses.push_back(pose_stamped);
+    }
+
+    if (n_points > 0) {
+        circle_path.poses.push_back(circle_path.poses.front());
+    }
+    return circle_path;
 }
 
 nav_msgs::msg::Path PathPlannerNode::poses_to_path(const std::vector<POSE>& poses) {

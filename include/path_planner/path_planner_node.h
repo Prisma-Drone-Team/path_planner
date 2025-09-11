@@ -27,7 +27,8 @@ private:
     rclcpp::Subscription<octomap_msgs::msg::Octomap>::SharedPtr octomap_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initialpose_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr teleop_active_sub_;
-
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr path_mode_sub_;
+    
     // ROS 2 publishers
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr raw_path_pub_;        // NEW: Raw RRT path without optimization
@@ -65,6 +66,7 @@ private:
     std::string odometry_topic_;
     std::string octomap_topic_;
     std::string initialpose_topic_;
+    std::string current_path_mode_;    
     
     double planning_timeout_;
     double robot_radius_;
@@ -91,9 +93,12 @@ private:
     void octomap_callback(const octomap_msgs::msg::Octomap::SharedPtr msg);
     void initialpose_callback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg);
     void teleop_active_callback(const std_msgs::msg::Bool::SharedPtr msg);
+    void path_mode_callback(const std_msgs::msg::String::SharedPtr msg);
     void status_timer_callback();
     void collision_check_timer_callback();
-
+    nav_msgs::msg::Path generate_circle_path(const POSE& center, double radius, int n_points);
+    nav_msgs::msg::Path generate_boustrophedon_path(const POSE& start_pose, double length, double width, int n_rows, bool horizontal);
+    
     // Helper functions
     void plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pose);
     nav_msgs::msg::Path poses_to_path(const std::vector<POSE>& poses);
