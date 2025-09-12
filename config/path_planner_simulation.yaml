@@ -41,6 +41,6 @@ path_planner_node:
     visualization_frame: "map"
 
     # zone dimension
-    Length: 2.0
-    Width: 1.0
-    columns: 4
+    length: 2.0
+    width: 1.0
+    columns: 4.0

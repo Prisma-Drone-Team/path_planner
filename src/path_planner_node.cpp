@@ -164,6 +164,11 @@ void PathPlannerNode::declare_parameters() {
     // Visualization parameters
     this->declare_parameter("enable_visualization", true);
     this->declare_parameter("visualization_frame", "map");
+
+    // Path mode parameters
+    this->declare_parameter("length", 1.0);
+    this->declare_parameter("width", 1.0);  
+    this->declare_parameter("columns", 3.0);  
 }
 
 void PathPlannerNode::goal_callback(const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
@@ -321,7 +326,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
                     optimized_poses.push_back(circle_pose);
                 }
             }
-        }  // TODO: manca replanning attivo di questo task 
+        }  // TODO: manca replanning attivo di questo task? 
         else if (current_path_mode_ == "cover") {
             if (!optimized_poses.empty()) {
                 POSE start_pose = optimized_poses.back();
@@ -331,7 +336,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
                     optimized_poses.push_back(cover_pose);
                 }
             }
-        } // TODO: manca replanning attivo di questo task
+        } // TODO: manca replanning attivo di questo task?
 
         // Planning successful
         RCLCPP_INFO(get_logger(), "Path planning successful! Found raw path with %zu waypoints, optimized: %zu", 
