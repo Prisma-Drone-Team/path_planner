@@ -92,6 +92,9 @@ PathPlannerNode::PathPlannerNode()
         RCLCPP_INFO(get_logger(), "Visualization enabled on topic: %s", collision_marker_topic_.c_str());
     }
 
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+
     // Initialize subscribers
     rmw_qos_profile_t qos_profile = rmw_qos_profile_sensor_data;
     auto qos = rclcpp::QoS(rclcpp::QoSInitialization(qos_profile.history, 5), qos_profile);
@@ -105,8 +108,8 @@ PathPlannerNode::PathPlannerNode()
     octomap_sub_ = this->create_subscription<octomap_msgs::msg::Octomap>(
         octomap_topic_, 10, std::bind(&PathPlannerNode::octomap_callback, this, std::placeholders::_1));
 
-    initialpose_sub_ = this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
-        initialpose_topic_, 10, std::bind(&PathPlannerNode::initialpose_callback, this, std::placeholders::_1));
+    // initialpose_sub_ = this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+    //     initialpose_topic_, 10, std::bind(&PathPlannerNode::initialpose_callback, this, std::placeholders::_1));
 
     teleop_active_sub_ = this->create_subscription<std_msgs::msg::Bool>(
         "/move_manager/teleop_active", 10, std::bind(&PathPlannerNode::teleop_active_callback, this, std::placeholders::_1));
@@ -196,17 +199,29 @@ void PathPlannerNode::goal_callback(const geometry_msgs::msg::PoseStamped::Share
 }
 
 void PathPlannerNode::odometry_callback(const nav_msgs::msg::Odometry::SharedPtr msg) {
-    current_pose_ = msg->pose.pose;
-    
+    geometry_msgs::msg::PoseStamped odom_pose;
+    odom_pose.header = msg->header;
+    odom_pose.pose = msg->pose.pose;
+
+    geometry_msgs::msg::PoseStamped map_pose;
+    try {
+        map_pose = tf_buffer_->transform(odom_pose, "map", tf2::durationFromSec(0.05));
+        current_pose_ = map_pose.pose;
+    } catch (tf2::TransformException &ex) {
+        RCLCPP_WARN(get_logger(), "Could not transform odom->map: %s", ex.what());
+        // fallback: usa comunque la pose in odom
+        current_pose_ = msg->pose.pose;
+    }
+
     if (!odometry_received_) {
         odometry_received_ = true;
-        RCLCPP_INFO(get_logger(), "First odometry received: [%.3f, %.3f, %.3f]", 
+        RCLCPP_INFO(get_logger(), "First odometry received: [%.3f, %.3f, %.3f] (in map frame)", 
                     current_pose_.position.x, current_pose_.position.y, current_pose_.position.z);
     }
 }
 
 void PathPlannerNode::octomap_callback(const octomap_msgs::msg::Octomap::SharedPtr msg) {
-    RCLCPP_INFO(get_logger(), "Received octomap with resolution: %.3f", msg->resolution);
+    // RCLCPP_INFO(get_logger(), "Received octomap with resolution: %.3f", msg->resolution);
     
     // Convert octomap message to octomap::OcTree (using binaryMsgToMap like original)
     octomap::AbstractOcTree* abstract_tree = octomap_msgs::binaryMsgToMap(*msg);
@@ -224,12 +239,12 @@ void PathPlannerNode::octomap_callback(const octomap_msgs::msg::Octomap::SharedP
     }
 }
 
-void PathPlannerNode::initialpose_callback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg) {
-    current_pose_ = msg->pose.pose;
-    odometry_received_ = true;
-    RCLCPP_INFO(get_logger(), "Initial pose set: [%.3f, %.3f, %.3f]", 
-                current_pose_.position.x, current_pose_.position.y, current_pose_.position.z);
-}
+// void PathPlannerNode::initialpose_callback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg) {
+//     current_pose_ = msg->pose.pose;
+//     odometry_received_ = true;
+//     RCLCPP_INFO(get_logger(), "Initial pose set: [%.3f, %.3f, %.3f]", 
+//                 current_pose_.position.x, current_pose_.position.y, current_pose_.position.z);
+// }
 
 void PathPlannerNode::path_mode_callback(const std_msgs::msg::String::SharedPtr msg) {
     current_path_mode_ = msg->data;
@@ -842,9 +857,9 @@ bool PathPlannerNode::is_vertical_landing_movement(
     // Consider it a vertical landing movement if:
     // 1. Moving downward (negative dz)
     // 2. Vertical component is dominant (more than 2x horizontal)
-    // 3. Target altitude is low (below 2 meters, typical landing zone)
+    // 3. Target altitude is low (below 1 meter, typical landing zone)
     const double vertical_threshold_ratio = 2.0;
-    const double landing_altitude_threshold = 2.0;
+    const double landing_altitude_threshold = 1.0;
     
     return (dz < 0) && 
            (vertical_distance > vertical_threshold_ratio * horizontal_distance) &&
