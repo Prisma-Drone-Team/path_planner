@@ -41,6 +41,7 @@ path_planner_node:
 
 
     # zone dimension
-    length: 2.0
-    width: 1.0
-    columns: 4.0
+    length: 2.0     # length of boustrophedon sector
+    width: 1.0      # width of boustrophedon sector
+    columns: 4.0    # number of columns
+    verse: true     # direction of boustrophedon path

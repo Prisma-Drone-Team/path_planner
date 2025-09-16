@@ -93,7 +93,8 @@ private:
     std::string visualization_frame_;
     double zone_length_; 
     double zone_width_;  
-    double zone_columns_;   
+    double zone_columns_; 
+    bool verse_;  
 
     // Octomap storage
     std::shared_ptr<octomap::OcTree> octomap_;

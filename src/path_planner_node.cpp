@@ -47,6 +47,7 @@ PathPlannerNode::PathPlannerNode()
     zone_length_ = this->get_parameter("length").as_double();
     zone_width_ = this->get_parameter("width").as_double();
     zone_columns_ = this->get_parameter("columns").as_double();
+    verse_ = this->get_parameter("verse").as_bool();
 
     RCLCPP_INFO(get_logger(), "Path planner initialized with:");
     RCLCPP_INFO(get_logger(), "  path_topic: %s", path_topic_.c_str());
@@ -171,7 +172,8 @@ void PathPlannerNode::declare_parameters() {
     // Path mode parameters
     this->declare_parameter("length", 1.0);
     this->declare_parameter("width", 1.0);  
-    this->declare_parameter("columns", 3.0);  
+    this->declare_parameter("columns", 3.0); 
+    this->declare_parameter("verse", true); 
 }
 
 void PathPlannerNode::goal_callback(const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
@@ -358,7 +360,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         } else if (current_path_mode_ == "cover") {
             if (!optimized_poses.empty()) {
                 POSE start_pose = optimized_poses.back();
-                auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_, true);
+                auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_, verse_);
                 auto safe_cover = nudge_and_filter_path(cover_path.poses, planner_.get());
                 optimized_poses.insert(optimized_poses.end(), safe_cover.begin(), safe_cover.end());
             }
