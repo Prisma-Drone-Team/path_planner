@@ -311,6 +311,18 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
     POSE start_pose = geometry_pose_to_planner_pose(current_pose_);
     POSE goal_pose_planner = geometry_pose_to_planner_pose(goal_pose);
 
+    start_pose = adjust_pose_to_valid(
+        start_pose, planner_.get(),
+        workspace_x_min_, workspace_x_max_,
+        workspace_y_min_, workspace_y_max_,
+        workspace_z_min_, workspace_z_max_);
+
+    goal_pose_planner = adjust_pose_to_valid(
+        goal_pose_planner, planner_.get(),
+        workspace_x_min_, workspace_x_max_,
+        workspace_y_min_, workspace_y_max_,
+        workspace_z_min_, workspace_z_max_);
+
     // Set start and goal states
     planner_->set_start_state(start_pose);
     planner_->set_goal_state(goal_pose_planner);
@@ -332,26 +344,25 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
 
     if (result == 1) {
 
+        if (!current_path_mode_.empty()) {
+            RCLCPP_INFO(get_logger(), "Current path mode: '%s'", current_path_mode_.c_str());
+        }
+
         if (current_path_mode_ == "circle") {
             if (!optimized_poses.empty()) {
                 POSE goal_pose = optimized_poses.back();
-                nav_msgs::msg::Path circle_path = generate_circle_path(goal_pose, 1.0, 8); // radius 1m, 8 points
-                for (const auto& pose_stamped : circle_path.poses) {
-                    POSE circle_pose = geometry_pose_to_planner_pose(pose_stamped.pose);
-                    optimized_poses.push_back(circle_pose);
-                }
+                nav_msgs::msg::Path circle_path = generate_circle_path(goal_pose, 1.0, 8);
+                auto safe_circle = nudge_and_filter_path(circle_path.poses, planner_.get());
+                optimized_poses.insert(optimized_poses.end(), safe_circle.begin(), safe_circle.end());
             }
-        }  // TODO: manca replanning attivo di questo task? 
-        else if (current_path_mode_ == "cover") {
+        } else if (current_path_mode_ == "cover") {
             if (!optimized_poses.empty()) {
                 POSE start_pose = optimized_poses.back();
-                auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_, true); // TODO: diamo sempre uno spigolo del rettangolo e dovremmo in qualche modo conoscere le dimensioni
-                for (const auto& pose_stamped : cover_path.poses) {
-                    POSE cover_pose = geometry_pose_to_planner_pose(pose_stamped.pose);
-                    optimized_poses.push_back(cover_pose);
-                }
+                auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_, true);
+                auto safe_cover = nudge_and_filter_path(cover_path.poses, planner_.get());
+                optimized_poses.insert(optimized_poses.end(), safe_cover.begin(), safe_cover.end());
             }
-        } // TODO: manca replanning attivo di questo task?
+        }
 
         // Planning successful
         RCLCPP_INFO(get_logger(), "Path planning successful! Found raw path with %zu waypoints, optimized: %zu", 
@@ -400,6 +411,142 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
             planner_status_ = "PLANNING_FAILED_NO_SOLUTION";
         }
     }
+}
+
+POSE PathPlannerNode::adjust_pose_to_valid(
+    const POSE& input_pose,
+    PATH_PLANNER* planner,
+    double x_min, double x_max,
+    double y_min, double y_max,
+    double z_min, double z_max,
+    double max_nudge,
+    double step
+) {
+    POSE pose = input_pose;
+
+    // Clamp ai bounds
+    pose.position.x = std::min(std::max(pose.position.x, x_min), x_max);
+    pose.position.y = std::min(std::max(pose.position.y, y_min), y_max);
+    pose.position.z = std::min(std::max(pose.position.z, z_min), z_max);
+
+    double state[3] = {pose.position.x, pose.position.y, pose.position.z};
+    if (planner->check_state(state)) {
+        return pose; // Già valido
+    }
+
+    // Prova a spostare radialmente e in quota
+    for (double r = step; r <= max_nudge; r += step) {
+        for (double angle = 0; angle < 2*M_PI; angle += M_PI/8) {
+            double nx = pose.position.x + r * cos(angle);
+            double ny = pose.position.y + r * sin(angle);
+            double nz = pose.position.z;
+
+            // Bounds check
+            if (nx < x_min || nx > x_max || ny < y_min || ny > y_max || nz < z_min || nz > z_max)
+                continue;
+
+            double nstate[3] = {nx, ny, nz};
+            if (planner->check_state(nstate)) {
+                pose.position.x = nx;
+                pose.position.y = ny;
+                pose.position.z = nz;
+                return pose;
+            }
+
+            // Prova anche a salire di quota
+            nz = pose.position.z + r;
+            if (nx < x_min || nx > x_max || ny < y_min || ny > y_max || nz < z_min || nz > z_max)
+                continue;
+            nstate[2] = nz;
+            if (planner->check_state(nstate)) {
+                pose.position.x = nx;
+                pose.position.y = ny;
+                pose.position.z = nz;
+                return pose;
+            }
+        }
+    }
+
+    // Se non trovi nulla, logga e restituisci il punto clampato (ma probabilmente fallirà)
+    RCLCPP_WARN(get_logger(), "Impossibile trovare posizione valida vicino a [%.2f, %.2f, %.2f]", 
+                input_pose.position.x, input_pose.position.y, input_pose.position.z);
+    return pose;
+}
+
+std::vector<POSE> PathPlannerNode::nudge_and_filter_path(
+    const std::vector<geometry_msgs::msg::PoseStamped>& input_path,
+    PATH_PLANNER* planner,
+    double max_nudge,
+    double step)  {
+    std::vector<POSE> safe_poses;
+    for (const auto& pose_stamped : input_path) {
+        POSE candidate = geometry_pose_to_planner_pose(pose_stamped.pose);
+
+        // Controllo bounds
+        if (candidate.position.x < workspace_x_min_ || candidate.position.x > workspace_x_max_ ||
+            candidate.position.y < workspace_y_min_ || candidate.position.y > workspace_y_max_ ||
+            candidate.position.z < workspace_z_min_ || candidate.position.z > workspace_z_max_) {
+            RCLCPP_WARN(rclcpp::get_logger("PathPlannerNode"),
+                        "Punto [%.2f, %.2f, %.2f] eliminato: fuori dai bounds dell'arena",
+                        candidate.position.x, candidate.position.y, candidate.position.z);
+            continue;
+        }
+
+        double state[3] = {candidate.position.x, candidate.position.y, candidate.position.z};
+        bool found = false;
+
+        if (planner->check_state(state)) {
+            safe_poses.push_back(candidate);
+            continue;
+        }
+
+        // Prova a spostare radialmente in piano (x,y) e verso l'alto (z)
+        for (double r = step; r <= max_nudge && !found; r += step) {
+            for (double angle = 0; angle < 2*M_PI && !found; angle += M_PI/8) {
+                double nx = candidate.position.x + r * cos(angle);
+                double ny = candidate.position.y + r * sin(angle);
+                double nz = candidate.position.z;
+
+                // Controllo bounds anche per il punto nudgeato
+                if (nx < workspace_x_min_ || nx > workspace_x_max_ ||
+                    ny < workspace_y_min_ || ny > workspace_y_max_ ||
+                    nz < workspace_z_min_ || nz > workspace_z_max_) {
+                    continue;
+                }
+
+                double nstate[3] = {nx, ny, nz};
+                if (planner->check_state(nstate)) {
+                    candidate.position.x = nx;
+                    candidate.position.y = ny;
+                    safe_poses.push_back(candidate);
+                    found = true;
+                    break;
+                }
+                // Prova anche a salire di quota
+                nz = candidate.position.z + r;
+                if (nx < workspace_x_min_ || nx > workspace_x_max_ ||
+                    ny < workspace_y_min_ || ny > workspace_y_max_ ||
+                    nz < workspace_z_min_ || nz > workspace_z_max_) {
+                    continue;
+                }
+                nstate[2] = nz;
+                if (planner->check_state(nstate)) {
+                    candidate.position.x = nx;
+                    candidate.position.y = ny;
+                    candidate.position.z = nz;
+                    safe_poses.push_back(candidate);
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            RCLCPP_WARN(rclcpp::get_logger("PathPlannerNode"),
+                        "Punto [%.2f, %.2f, %.2f] eliminato dal path: impossibile trovare posizione libera nei bounds",
+                        candidate.position.x, candidate.position.y, candidate.position.z);
+        }
+    }
+    return safe_poses;
 }
 
 nav_msgs::msg::Path PathPlannerNode::generate_boustrophedon_path(
@@ -623,7 +770,7 @@ void PathPlannerNode::collision_check_timer_callback() {
     bool is_landing_movement = is_vertical_landing_movement(current_drone_pose, target_wp);
     
     if (is_landing_movement) {
-        RCLCPP_INFO(get_logger(), "Landing movement detected - skipping collision detection, allowing descent");
+        RCLCPP_WARN(get_logger(), "Landing movement detected - skipping collision detection, allowing descent");
         return; // Skip collision detection for landing movements
     }
     
@@ -687,7 +834,7 @@ bool PathPlannerNode::check_path_validity(const std::vector<POSE>& path, int sta
                 
                 if (is_landing_movement) {
                     // For landing movements, skip collision detection completely
-                    RCLCPP_INFO(get_logger(), "Landing movement detected - skipping collision check and continuing descent");
+                    RCLCPP_WARN(get_logger(), "Landing movement detected - skipping collision check and continuing descent");
                     distance += step;
                     continue;
                 } else {
@@ -815,7 +962,7 @@ bool PathPlannerNode::check_path_validity_from_current_position(const std::vecto
                 
                 if (is_landing_movement) {
                     // For landing movements, skip collision detection completely
-                    RCLCPP_INFO(get_logger(), "Landing movement detected from current position - skipping collision check and continuing descent");
+                    RCLCPP_WARN(get_logger(), "Landing movement detected from current position - skipping collision check and continuing descent");
                     distance += step;
                     continue;
                 } else {

@@ -109,7 +109,9 @@ private:
     void collision_check_timer_callback();
     nav_msgs::msg::Path generate_circle_path(const POSE& center, double radius, int n_points);
     nav_msgs::msg::Path generate_boustrophedon_path(const POSE& start_pose, double length, double width, int n_rows, bool horizontal);
-    
+    std::vector<POSE> nudge_and_filter_path(const std::vector<geometry_msgs::msg::PoseStamped>& input_path, PATH_PLANNER* planner, double max_nudge = 0.5, double step = 0.05);
+    POSE adjust_pose_to_valid(const POSE& input_pose, PATH_PLANNER* planner, double x_min, double x_max, double y_min, double y_max, double z_min, double z_max, double max_nudge = 0.5, double step = 0.05);
+
     // Helper functions
     void plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pose);
     nav_msgs::msg::Path poses_to_path(const std::vector<POSE>& poses);
