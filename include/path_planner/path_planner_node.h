@@ -33,7 +33,8 @@ private:
     rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initialpose_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr teleop_active_sub_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr path_mode_sub_;
-    
+    rclcpp::Subscription<geometry_msgs::msg::Point>::SharedPtr cover_area_sub_;
+
     // ROS 2 publishers
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr raw_path_pub_;        // NEW: Raw RRT path without optimization
@@ -106,8 +107,10 @@ private:
     void initialpose_callback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg);
     void teleop_active_callback(const std_msgs::msg::Bool::SharedPtr msg);
     void path_mode_callback(const std_msgs::msg::String::SharedPtr msg);
+    void cover_area_callback(const geometry_msgs::msg::Point::SharedPtr msg);
     void status_timer_callback();
     void collision_check_timer_callback();
+    
     nav_msgs::msg::Path generate_circle_path(const POSE& center, double radius, int n_points);
     nav_msgs::msg::Path generate_boustrophedon_path(const POSE& start_pose, double length, double width, int n_rows, bool horizontal);
     std::vector<POSE> nudge_and_filter_path(const std::vector<geometry_msgs::msg::PoseStamped>& input_path, PATH_PLANNER* planner, double max_nudge = 0.5, double step = 0.05);

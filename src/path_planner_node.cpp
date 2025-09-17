@@ -118,6 +118,8 @@ PathPlannerNode::PathPlannerNode()
     path_mode_sub_ = this->create_subscription<std_msgs::msg::String>(
         "/move_manager/path_mode", 10, std::bind(&PathPlannerNode::path_mode_callback, this, std::placeholders::_1));
     
+    cover_area_sub_ = this->create_subscription<geometry_msgs::msg::Point>(
+        "/move_manager/cover_area", 10, std::bind(&PathPlannerNode::cover_area_callback, this, std::placeholders::_1));
     // Initialize status timer
     status_timer_ = this->create_wall_timer(
         std::chrono::seconds(1), std::bind(&PathPlannerNode::status_timer_callback, this));
@@ -252,6 +254,11 @@ void PathPlannerNode::path_mode_callback(const std_msgs::msg::String::SharedPtr 
     current_path_mode_ = msg->data;
 }
 
+void PathPlannerNode::cover_area_callback(const geometry_msgs::msg::Point::SharedPtr msg) {
+    zone_length_ = msg->x;
+    zone_width_ = msg->y;
+}
+
 void PathPlannerNode::teleop_active_callback(const std_msgs::msg::Bool::SharedPtr msg) {
     teleop_active_ = msg->data;
     if (teleop_active_) {
@@ -360,6 +367,12 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         } else if (current_path_mode_ == "cover") {
             if (!optimized_poses.empty()) {
                 POSE start_pose = optimized_poses.back();
+                
+                double coverage_width = robot_radius_ * 2.0;
+                int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
+                zone_columns_ = columns;
+
+
                 auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_, verse_);
                 auto safe_cover = nudge_and_filter_path(cover_path.poses, planner_.get());
                 optimized_poses.insert(optimized_poses.end(), safe_cover.begin(), safe_cover.end());
