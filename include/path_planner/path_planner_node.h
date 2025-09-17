@@ -76,6 +76,10 @@ private:
 
     std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
     std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+
+    geometry_msgs::msg::PoseStamped pending_goal_;
+    bool goal_pending_ = false;
+    bool path_mode_pending_ = false;
     
     double planning_timeout_;
     double robot_radius_;
@@ -110,7 +114,8 @@ private:
     void cover_area_callback(const geometry_msgs::msg::Point::SharedPtr msg);
     void status_timer_callback();
     void collision_check_timer_callback();
-    
+    void try_plan_path();
+
     nav_msgs::msg::Path generate_circle_path(const POSE& center, double radius, int n_points);
     nav_msgs::msg::Path generate_boustrophedon_path(const POSE& start_pose, double length, double width, int n_rows, bool horizontal);
     std::vector<POSE> nudge_and_filter_path(const std::vector<geometry_msgs::msg::PoseStamped>& input_path, PATH_PLANNER* planner, double max_nudge = 0.5, double step = 0.05);

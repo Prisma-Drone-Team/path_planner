@@ -199,7 +199,9 @@ void PathPlannerNode::goal_callback(const geometry_msgs::msg::PoseStamped::Share
         return;
     }
 
-    plan_path_to_goal(msg->pose);
+    pending_goal_ = *msg;
+    goal_pending_ = true;
+    try_plan_path();
 }
 
 void PathPlannerNode::odometry_callback(const nav_msgs::msg::Odometry::SharedPtr msg) {
@@ -252,6 +254,8 @@ void PathPlannerNode::octomap_callback(const octomap_msgs::msg::Octomap::SharedP
 
 void PathPlannerNode::path_mode_callback(const std_msgs::msg::String::SharedPtr msg) {
     current_path_mode_ = msg->data;
+    path_mode_pending_ = true;
+    try_plan_path();
 }
 
 void PathPlannerNode::cover_area_callback(const geometry_msgs::msg::Point::SharedPtr msg) {
@@ -276,6 +280,15 @@ void PathPlannerNode::status_timer_callback() {
     std_msgs::msg::String status_msg;
     status_msg.data = planner_status_;
     status_pub_->publish(status_msg);
+}
+
+void PathPlannerNode::try_plan_path() {
+    if (goal_pending_ && path_mode_pending_) {
+        RCLCPP_INFO(get_logger(), "Coupling goal e path_mode: '%s'", current_path_mode_.c_str());
+        plan_path_to_goal(pending_goal_.pose);
+        goal_pending_ = false;
+        path_mode_pending_ = false;
+    }
 }
 
 void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pose) {
