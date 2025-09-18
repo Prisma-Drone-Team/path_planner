@@ -43,6 +43,7 @@ PathPlannerNode::PathPlannerNode()
     verbose_planning_ = this->get_parameter("verbose_planning").as_bool();
     enable_visualization_ = this->get_parameter("enable_visualization").as_bool();
     enable_collision_checking_ = this->get_parameter("enable_collision_checking").as_bool();
+    reference_frame_ = this->get_parameter("reference_frame").as_string();
     visualization_frame_ = this->get_parameter("visualization_frame").as_string();
     zone_length_ = this->get_parameter("length").as_double();
     zone_width_ = this->get_parameter("width").as_double();
@@ -170,6 +171,7 @@ void PathPlannerNode::declare_parameters() {
     // Visualization parameters
     this->declare_parameter("enable_visualization", true);
     this->declare_parameter("visualization_frame", "map");
+    this->declare_parameter("reference_frame", "drone/map");
 
     // Path mode parameters
     this->declare_parameter("length", 1.0);
@@ -211,7 +213,7 @@ void PathPlannerNode::odometry_callback(const nav_msgs::msg::Odometry::SharedPtr
 
     geometry_msgs::msg::PoseStamped map_pose;
     try {
-        map_pose = tf_buffer_->transform(odom_pose, "map", tf2::durationFromSec(0.05));
+        map_pose = tf_buffer_->transform(odom_pose, reference_frame_, tf2::durationFromSec(0.05));
         current_pose_ = map_pose.pose;
     } catch (tf2::TransformException &ex) {
         RCLCPP_WARN(get_logger(), "Could not transform odom->map: %s", ex.what());
@@ -315,7 +317,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
             // Publish empty path to stop trajectory execution
             nav_msgs::msg::Path empty_path;
             empty_path.header.stamp = this->get_clock()->now();
-            empty_path.header.frame_id = "map";
+            empty_path.header.frame_id = reference_frame_;
             path_pub_->publish(empty_path);
             
             planner_status_ = "MAX_REPLAN_EXCEEDED";
@@ -426,7 +428,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         // Publish empty path to stop any trajectory execution
         nav_msgs::msg::Path empty_path;
         empty_path.header.stamp = this->get_clock()->now();
-        empty_path.header.frame_id = "map";
+        empty_path.header.frame_id = reference_frame_;
         path_pub_->publish(empty_path);
         
         RCLCPP_INFO(get_logger(), "Published empty path due to planning failure. Please provide a new goal.");
@@ -586,7 +588,7 @@ nav_msgs::msg::Path PathPlannerNode::generate_boustrophedon_path(
 {
     nav_msgs::msg::Path path;
     path.header.stamp = this->get_clock()->now();
-    path.header.frame_id = "map";
+    path.header.frame_id = reference_frame_;
 
     if (n_rows < 1) return path;
 
@@ -652,7 +654,7 @@ nav_msgs::msg::Path PathPlannerNode::generate_boustrophedon_path(
 nav_msgs::msg::Path PathPlannerNode::generate_circle_path(const POSE& center, double radius, int n_points) {
     nav_msgs::msg::Path circle_path;
     circle_path.header.stamp = this->get_clock()->now();
-    circle_path.header.frame_id = "map";
+    circle_path.header.frame_id = reference_frame_;
 
     for (int i = 0; i < n_points; ++i) {
         double theta = 2.0 * M_PI * i / n_points;
@@ -678,12 +680,12 @@ nav_msgs::msg::Path PathPlannerNode::generate_circle_path(const POSE& center, do
 nav_msgs::msg::Path PathPlannerNode::poses_to_path(const std::vector<POSE>& poses) {
     nav_msgs::msg::Path path_msg;
     path_msg.header.stamp = this->get_clock()->now();
-    path_msg.header.frame_id = "map";  // Path planner works in map frame
+    path_msg.header.frame_id = reference_frame_;  // Path planner works in map frame
 
     for (const auto& pose : poses) {
         geometry_msgs::msg::PoseStamped pose_stamped;
         pose_stamped.header.stamp = path_msg.header.stamp;
-        pose_stamped.header.frame_id = "map";  // Each pose also needs frame_id
+        pose_stamped.header.frame_id = reference_frame_;  // Each pose also needs frame_id
         
         pose_stamped.pose.position.x = pose.position.x;
         pose_stamped.pose.position.y = pose.position.y;
@@ -797,8 +799,8 @@ void PathPlannerNode::collision_check_timer_callback() {
     POSE target_wp = current_path_[closest_waypoint_idx];
     bool is_landing_movement = is_vertical_landing_movement(current_drone_pose, target_wp);
     
-    if (is_landing_movement) {
-        RCLCPP_WARN(get_logger(), "Landing movement detected - skipping collision detection, allowing descent");
+    if (is_landing_movement || current_path_mode_ == "land" || current_path_mode_ == "takeoff") {
+        RCLCPP_WARN(get_logger(), "Takeoff/Landing detected - skipping collision detection, allowing descent");
         return; // Skip collision detection for landing movements
     }
     
@@ -895,7 +897,7 @@ void PathPlannerNode::request_replan() {
     // Publish empty path to clear trajectory interpolator temporarily
     nav_msgs::msg::Path empty_path;
     empty_path.header.stamp = this->get_clock()->now();
-    empty_path.header.frame_id = "map";
+    empty_path.header.frame_id = reference_frame_;
     path_pub_->publish(empty_path);
     
     RCLCPP_INFO(get_logger(), "Collision detected! Requesting replan from collision position.");

@@ -38,7 +38,8 @@ path_planner_node:
     
     # Visualization parameters
     enable_visualization: true
-    visualization_frame: "map"
+    visualization_frame: "drone/map"
+    reference_frame: "drone/map"
 
     # zone dimension
     length: 2.0     # length of boustrophedon sector

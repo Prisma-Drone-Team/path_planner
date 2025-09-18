@@ -95,7 +95,7 @@ private:
     bool verbose_planning_;
     bool enable_visualization_;
     bool enable_collision_checking_;
-    std::string visualization_frame_;
+    std::string reference_frame_, visualization_frame_;
     double zone_length_; 
     double zone_width_;  
     double zone_columns_; 

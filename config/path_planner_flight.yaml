@@ -37,7 +37,7 @@ path_planner_node:
     
     # Visualization parameters
     enable_visualization: false  # Disable visualization for real flight
-    visualization_frame: "map"
+    reference_frame: "map"
 
 
     # zone dimension
