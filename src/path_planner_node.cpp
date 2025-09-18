@@ -375,7 +375,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         if (current_path_mode_ == "circle") {
             if (!optimized_poses.empty()) {
                 POSE goal_pose = optimized_poses.back();
-                nav_msgs::msg::Path circle_path = generate_circle_path(goal_pose, 1.0, 8);
+                nav_msgs::msg::Path circle_path = generate_circle_path(goal_pose, 1.0, 10);
                 auto safe_circle = nudge_and_filter_path(circle_path.poses, planner_.get());
                 optimized_poses.insert(optimized_poses.end(), safe_circle.begin(), safe_circle.end());
             }
