@@ -45,3 +45,6 @@ path_planner_node:
     width: 1.0      # width of boustrophedon sector
     columns: 4.0    # number of columns
     verse: true     # direction of boustrophedon path
+
+    radius_loiter: 1.0  # radius of loitering circle at end of path
+    segment_loiter: 8   # number of segments in loitering circle

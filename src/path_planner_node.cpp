@@ -49,6 +49,8 @@ PathPlannerNode::PathPlannerNode()
     zone_width_ = this->get_parameter("width").as_double();
     zone_columns_ = this->get_parameter("columns").as_double();
     verse_ = this->get_parameter("verse").as_bool();
+    radius_loiter_ = this->get_parameter("radius_loiter").as_double();
+    segment_loiter_ = this->get_parameter("segment_loiter").as_int();
 
     RCLCPP_INFO(get_logger(), "Path planner initialized with:");
     RCLCPP_INFO(get_logger(), "  path_topic: %s", path_topic_.c_str());
@@ -178,6 +180,8 @@ void PathPlannerNode::declare_parameters() {
     this->declare_parameter("width", 1.0);  
     this->declare_parameter("columns", 3.0); 
     this->declare_parameter("verse", true); 
+    this->declare_parameter("radius_loiter", 1.0);
+    this->declare_parameter("segment_loiter", 8);
 }
 
 void PathPlannerNode::goal_callback(const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
@@ -200,6 +204,16 @@ void PathPlannerNode::goal_callback(const geometry_msgs::msg::PoseStamped::Share
         planner_status_ = "WAITING_OCTOMAP";
         return;
     }
+
+    path_being_executed_ = false;
+    current_path_.clear();
+
+    // (opzionale) pubblica un path vuoto per fermare il trajectory interpolator
+    nav_msgs::msg::Path empty_path;
+    empty_path.header.stamp = this->get_clock()->now();
+    empty_path.header.frame_id = reference_frame_;
+    path_pub_->publish(empty_path);
+    // ------------------------------------
 
     pending_goal_ = *msg;
     goal_pending_ = true;
@@ -375,7 +389,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         if (current_path_mode_ == "circle") {
             if (!optimized_poses.empty()) {
                 POSE goal_pose = optimized_poses.back();
-                nav_msgs::msg::Path circle_path = generate_circle_path(goal_pose, 1.0, 8);
+                nav_msgs::msg::Path circle_path = generate_circle_path(goal_pose, radius_loiter_, segment_loiter_);
                 auto safe_circle = nudge_and_filter_path(circle_path.poses, planner_.get());
                 optimized_poses.insert(optimized_poses.end(), safe_circle.begin(), safe_circle.end());
             }

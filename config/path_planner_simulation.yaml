@@ -17,7 +17,7 @@ path_planner_node:
         # Planning parameters
     planning_timeout: 5.0
     robot_radius: 0.4
-    safety_margin: 0.2          # Additional safety margin for collision avoidance
+    safety_margin: 0.05         # Additional safety margin for collision avoidance
     verbose_planning: true
     rrt_range: 2.0              # Maximum distance for RRT connections (smaller = more segments)
     optimization_delta: 0.1     # Path optimization step size (smaller = less aggressive optimization, more segments)
@@ -46,3 +46,6 @@ path_planner_node:
     width: 1.0      # width of boustrophedon sector
     columns: 4.0    # number of columns
     verse: true     # direction of boustrophedon path
+
+    radius_loiter: 1.0  # radius of loitering circle at end of path
+    segment_loiter: 8   # number of segments in loitering circle

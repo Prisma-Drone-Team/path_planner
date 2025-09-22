@@ -100,6 +100,8 @@ private:
     double zone_width_;  
     double zone_columns_; 
     bool verse_;  
+    double radius_loiter_;
+    int segment_loiter_;     
 
     // Octomap storage
     std::shared_ptr<octomap::OcTree> octomap_;
