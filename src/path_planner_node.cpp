@@ -336,6 +336,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
             
             planner_status_ = "MAX_REPLAN_EXCEEDED";
             RCLCPP_WARN(get_logger(), "Send a new goal via: ros2 topic pub /move_base_simple/goal geometry_msgs/msg/PoseStamped ...");
+            // TODO: publish failure state to gcs 
             return;
         }
         RCLCPP_INFO(get_logger(), "Replan attempt %d/%d", current_replan_attempts_, max_replan_attempts_);
@@ -400,8 +401,6 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
                 double coverage_width = robot_radius_ * 2.0;
                 int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
                 zone_columns_ = columns;
-
-
                 auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_, verse_);
                 auto safe_cover = nudge_and_filter_path(cover_path.poses, planner_.get());
                 optimized_poses.insert(optimized_poses.end(), safe_cover.begin(), safe_cover.end());
@@ -511,8 +510,8 @@ POSE PathPlannerNode::adjust_pose_to_valid(
         }
     }
 
-    // Se non trovi nulla, logga e restituisci il punto clampato (ma probabilmente fallirà)
-    RCLCPP_WARN(get_logger(), "Impossibile trovare posizione valida vicino a [%.2f, %.2f, %.2f]", 
+    // Se non trovi nulla, logga e restituisci il punto clampato
+    RCLCPP_WARN(get_logger(), "Impossible to find a solution near to [%.2f, %.2f, %.2f]", 
                 input_pose.position.x, input_pose.position.y, input_pose.position.z);
     return pose;
 }
@@ -531,7 +530,7 @@ std::vector<POSE> PathPlannerNode::nudge_and_filter_path(
             candidate.position.y < workspace_y_min_ || candidate.position.y > workspace_y_max_ ||
             candidate.position.z < workspace_z_min_ || candidate.position.z > workspace_z_max_) {
             RCLCPP_WARN(rclcpp::get_logger("PathPlannerNode"),
-                        "Punto [%.2f, %.2f, %.2f] eliminato: fuori dai bounds dell'arena",
+                        "Deleted point [%.2f, %.2f, %.2f]: out of workspace bounds",
                         candidate.position.x, candidate.position.y, candidate.position.z);
             continue;
         }
@@ -586,7 +585,7 @@ std::vector<POSE> PathPlannerNode::nudge_and_filter_path(
         }
         if (!found) {
             RCLCPP_WARN(rclcpp::get_logger("PathPlannerNode"),
-                        "Punto [%.2f, %.2f, %.2f] eliminato dal path: impossibile trovare posizione libera nei bounds",
+                        "Deleted point [%.2f, %.2f, %.2f] from path: unable to find free position within bounds",
                         candidate.position.x, candidate.position.y, candidate.position.z);
         }
     }
