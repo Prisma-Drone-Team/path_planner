@@ -33,7 +33,7 @@ path_planner_node:
     workspace_x_max: 20.5       # Conservative bound like trajectory_planner x_valid_max
     workspace_y_min: -0.5
     workspace_y_max: 15.5
-    workspace_z_min: -0.5
+    workspace_z_min: 1.0
     workspace_z_max: 2.0
     
     # Visualization parameters

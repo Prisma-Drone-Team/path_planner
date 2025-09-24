@@ -410,6 +410,15 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         // Planning successful
         RCLCPP_INFO(get_logger(), "Path planning successful! Found raw path with %zu waypoints, optimized: %zu", 
                     raw_poses.size(), optimized_poses.size());
+
+        if (!optimized_poses.empty()) {
+            if (current_path_mode_ == "flyto") {
+            optimized_poses.back().orientation.w = goal_pose.orientation.w;
+            optimized_poses.back().orientation.x = goal_pose.orientation.x;
+            optimized_poses.back().orientation.y = goal_pose.orientation.y;
+            optimized_poses.back().orientation.z = goal_pose.orientation.z;
+            }
+        }
         
         // 1. Publish raw RRT path (red)
         nav_msgs::msg::Path raw_path_msg = poses_to_path(raw_poses);
