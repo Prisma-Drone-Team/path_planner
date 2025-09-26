@@ -39,8 +39,10 @@ private:
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr raw_path_pub_;        // NEW: Raw RRT path without optimization
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr optimized_path_pub_;  // NEW: Optimized path before resampling
+    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr safe_cover_path_pub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
     rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr collision_marker_pub_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr _debug_publisher;
 
     // Timer for status publishing
     rclcpp::TimerBase::SharedPtr status_timer_;
@@ -101,10 +103,16 @@ private:
     double zone_columns_; 
     bool verse_;  
     double radius_loiter_;
-    int segment_loiter_;     
+    int segment_loiter_;  
+    int coverage_replan_attempts_ = 0;
+    int max_coverage_replan_attempts_ = 0;
 
     // Octomap storage
     std::shared_ptr<octomap::OcTree> octomap_;
+
+    std::vector<POSE> bustrofedon_vertices_;
+    size_t current_subgoal_idx_ = 0;
+    bool coverage_active_ = false;
 
     // Callback functions
     void goal_callback(const geometry_msgs::msg::PoseStamped::SharedPtr msg);
@@ -119,9 +127,12 @@ private:
     void try_plan_path();
 
     nav_msgs::msg::Path generate_circle_path(const POSE& center, double radius, int n_points);
-    nav_msgs::msg::Path generate_boustrophedon_path(const POSE& start_pose, double length, double width, int n_rows, bool horizontal);
+    nav_msgs::msg::Path generate_boustrophedon_path(const POSE& start_pose, double length, double width,int n_passes);
     std::vector<POSE> nudge_and_filter_path(const std::vector<geometry_msgs::msg::PoseStamped>& input_path, PATH_PLANNER* planner, double max_nudge = 0.5, double step = 0.05);
     POSE adjust_pose_to_valid(const POSE& input_pose, PATH_PLANNER* planner, double x_min, double x_max, double y_min, double y_max, double z_min, double z_max, double max_nudge = 0.5, double step = 0.05);
+    bool is_segment_valid(const POSE& a, const POSE& b, PATH_PLANNER* planner, double step);
+    void insert_safe_segment(const POSE& a, const POSE& b, PATH_PLANNER* planner, std::vector<POSE>& path, double step, int depth, int max_depth = 10);
+    bool is_position_in_unknown_area(double x, double y, double z);
 
     // Helper functions
     void plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pose);

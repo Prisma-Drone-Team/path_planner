@@ -90,7 +90,10 @@ PathPlannerNode::PathPlannerNode()
     raw_path_pub_ = this->create_publisher<nav_msgs::msg::Path>(raw_path_topic_, 10);
     optimized_path_pub_ = this->create_publisher<nav_msgs::msg::Path>(optimized_path_topic_, 10);
     status_pub_ = this->create_publisher<std_msgs::msg::String>(status_topic_, 10);
-    
+    _debug_publisher = this->create_publisher<std_msgs::msg::String>("/traj_interp/completed", 10);
+    safe_cover_path_pub_ = this->create_publisher<nav_msgs::msg::Path>(
+    "/path_planner/safe_cover_path", 10);
+
     if (enable_visualization_) {
         collision_marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>(collision_marker_topic_, 10);
         RCLCPP_INFO(get_logger(), "Visualization enabled on topic: %s", collision_marker_topic_.c_str());
@@ -296,6 +299,30 @@ void PathPlannerNode::status_timer_callback() {
     std_msgs::msg::String status_msg;
     status_msg.data = planner_status_;
     status_pub_->publish(status_msg);
+
+    if (coverage_active_ && current_path_mode_ == "cover" && !bustrofedon_vertices_.empty()) {
+        if (current_subgoal_idx_ < bustrofedon_vertices_.size()) {
+            const POSE& target = bustrofedon_vertices_[current_subgoal_idx_];
+            double dx = current_pose_.position.x - target.position.x;
+            double dy = current_pose_.position.y - target.position.y;
+            double dz = current_pose_.position.z - target.position.z;
+            double dist = sqrt(dx*dx + dy*dy + dz*dz);
+            if (dist < 0.5) {
+                current_subgoal_idx_++;
+                if (current_subgoal_idx_ < bustrofedon_vertices_.size()) {
+                    RCLCPP_INFO(get_logger(), "Arrivato al vertice %zu, passo al prossimo", current_subgoal_idx_ - 1);
+                    plan_path_to_goal(current_goal_);
+                } else {
+                    coverage_active_ = false;
+                    RCLCPP_INFO(get_logger(), "Coverage completato!");
+
+                    std_msgs::msg::String done_msg;
+                    done_msg.data = "cover_done";
+                    _debug_publisher->publish(done_msg);
+                }
+            }
+        }
+    }
 }
 
 void PathPlannerNode::try_plan_path() {
@@ -319,7 +346,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
     } else {
         // This is a replan attempt, increment counter and check limit
         current_replan_attempts_++;
-        if (current_replan_attempts_ > max_replan_attempts_) {
+        if (current_replan_attempts_ > max_replan_attempts_ && current_path_mode_ != "cover") {
             RCLCPP_WARN(get_logger(), "Maximum replan attempts (%d) exceeded. Clearing goal.", max_replan_attempts_);
             
             // Clear the current goal
@@ -338,6 +365,27 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
             RCLCPP_WARN(get_logger(), "Send a new goal via: ros2 topic pub /move_base_simple/goal geometry_msgs/msg/PoseStamped ...");
             // TODO: publish failure state to gcs 
             return;
+        }
+        else if (current_path_mode_ == "cover") {
+            if (coverage_replan_attempts_ > max_coverage_replan_attempts_) {
+                RCLCPP_WARN(get_logger(), "Maximum coverage replan attempts (%d) exceeded. Stopping coverage.", max_coverage_replan_attempts_);
+                // Clear the current goal
+                current_goal_.position.x = 0.0;
+                current_goal_.position.y = 0.0;
+                current_goal_.position.z = 0.0;
+                current_replan_attempts_ = 0;
+                coverage_replan_attempts_ = 0;
+                coverage_active_ = false;
+                // Publish empty path to stop trajectory execution
+                nav_msgs::msg::Path empty_path;
+                empty_path.header.stamp = this->get_clock()->now();
+                empty_path.header.frame_id = reference_frame_;
+                path_pub_->publish(empty_path);
+                planner_status_ = "MAX_REPLAN_EXCEEDED";
+                RCLCPP_WARN(get_logger(), "Send a new goal via: ros2 topic pub /move_base_simple/goal geometry_msgs/msg/PoseStamped ...");
+                // TODO: publish failure state to gcs
+                return;
+            }
         }
         RCLCPP_INFO(get_logger(), "Replan attempt %d/%d", current_replan_attempts_, max_replan_attempts_);
     }
@@ -394,17 +442,165 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
                 auto safe_circle = nudge_and_filter_path(circle_path.poses, planner_.get());
                 optimized_poses.insert(optimized_poses.end(), safe_circle.begin(), safe_circle.end());
             }
-        } else if (current_path_mode_ == "cover") {
-            if (!optimized_poses.empty()) {
-                POSE start_pose = optimized_poses.back();
+        } 
+        // else if (current_path_mode_ == "cover") {
+        //     if (!optimized_poses.empty()) {
+        //         POSE start_pose = optimized_poses.back();
                 
+        //         double coverage_width = robot_radius_ * 2.0;
+        //         int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
+        //         zone_columns_ = columns;
+        //         // auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_, verse_);
+        //         // auto safe_cover = nudge_and_filter_path(cover_path.poses, planner_.get());
+        //         auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_, verse_);
+
+        //         // Converti i vertici in POSE
+        //         std::vector<POSE> bustrofedon_vertices;
+        //         for (const auto& pose_stamped : cover_path.poses) {
+        //             bustrofedon_vertices.push_back(geometry_pose_to_planner_pose(pose_stamped.pose));
+        //         }
+
+        //         std::vector<POSE> full_coverage_path;
+        //         POSE from = start_pose;
+
+        //         // Se sei in replan, trova il vertice più vicino avanti a te
+        //         size_t start_idx = 0;
+        //         if (current_replan_attempts_ > 0 && !bustrofedon_vertices.empty()) {
+        //             double min_dist = std::numeric_limits<double>::max();
+        //             for (size_t i = 0; i < bustrofedon_vertices.size(); ++i) {
+        //                 double dx = bustrofedon_vertices[i].position.x - current_pose_.position.x;
+        //                 double dy = bustrofedon_vertices[i].position.y - current_pose_.position.y;
+        //                 double dz = bustrofedon_vertices[i].position.z - current_pose_.position.z;
+        //                 double dist = sqrt(dx*dx + dy*dy + dz*dz);
+        //                 if (dist < min_dist) {
+        //                     min_dist = dist;
+        //                     start_idx = i;
+        //                 }
+        //             }
+        //             from = geometry_pose_to_planner_pose(current_pose_);
+        //         }
+
+        //         // Pianifica ogni segmento tra vertici consecutivi
+        //         for (size_t i = start_idx; i < bustrofedon_vertices.size(); ++i) {
+        //             POSE to = bustrofedon_vertices[i];
+
+        //             planner_->set_start_state(from);
+        //             planner_->set_goal_state(to);
+
+        //             std::vector<POSE> segment_raw, segment_optimized;
+        //             int result = planner_->plan(planning_timeout_, x_bounds, y_bounds, z_bounds, segment_raw, segment_optimized);
+
+        //             if (result == 1 && !segment_optimized.empty()) {
+        //                 // Evita duplicati tra segmenti
+        //                 if (!full_coverage_path.empty()) segment_optimized.erase(segment_optimized.begin());
+        //                 full_coverage_path.insert(full_coverage_path.end(), segment_optimized.begin(), segment_optimized.end());
+        //                 from = to;
+        //             } else {
+        //                 RCLCPP_WARN(get_logger(), "Impossibile pianificare segmento bustrofedon %zu->%zu", i-1, i);
+        //                 break;
+        //             }
+        //         }
+
+        //         // Inserisci il path finale
+        //         optimized_poses.insert(optimized_poses.end(), full_coverage_path.begin(), full_coverage_path.end());
+        //     }
+        // }
+        else if (current_path_mode_ == "cover") {
+            // Genera i vertici del bustrofedon solo se è un nuovo goal
+            if (is_new_goal || bustrofedon_vertices_.empty()) {
+                POSE start_pose = optimized_poses.empty() ? geometry_pose_to_planner_pose(current_pose_) : optimized_poses.back();
                 double coverage_width = robot_radius_ * 2.0;
                 int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
                 zone_columns_ = columns;
-                auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_, verse_);
+
+                auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_);
                 auto safe_cover = nudge_and_filter_path(cover_path.poses, planner_.get());
-                optimized_poses.insert(optimized_poses.end(), safe_cover.begin(), safe_cover.end());
+
+                // VERIFICA DI SICUREZZA: controlla che il path di coverage sia effettivamente safe
+                std::vector<POSE> verified_cover;
+                for (const auto& pose : safe_cover) {
+                    double state[3] = {pose.position.x, pose.position.y, pose.position.z};
+                    if (planner_->check_state(state)) {
+                        verified_cover.push_back(pose);
+                    } else {
+                        RCLCPP_WARN(get_logger(), "Removing unsafe coverage point: [%.2f, %.2f, %.2f]", 
+                                pose.position.x, pose.position.y, pose.position.z);
+                    }
+                }
+
+                if (verified_cover.empty()) {
+                    RCLCPP_ERROR(get_logger(), "Coverage path is completely unsafe! Cannot proceed.");
+                    planner_status_ = "COVERAGE_PATH_UNSAFE";
+                    return;
+                }
+
+                nav_msgs::msg::Path safe_cover_path_msg = poses_to_path(verified_cover);
+                safe_cover_path_msg.header.stamp = this->get_clock()->now();
+                safe_cover_path_msg.header.frame_id = reference_frame_;
+                safe_cover_path_pub_->publish(safe_cover_path_msg);
+
+                bustrofedon_vertices_ = verified_cover;
+                current_subgoal_idx_ = 0;
+                coverage_active_ = true;
+                max_coverage_replan_attempts_ = static_cast<int>(bustrofedon_vertices_.size()) * max_replan_attempts_;
+                coverage_replan_attempts_ = 0;
+
+                RCLCPP_INFO(get_logger(), "Generated safe coverage path with %zu vertices", bustrofedon_vertices_.size());
             }
+
+            // Pianifica solo il segmento corrente (dal punto attuale al prossimo vertice)
+            if (coverage_active_ && current_subgoal_idx_ < bustrofedon_vertices_.size()) {
+                POSE from = geometry_pose_to_planner_pose(current_pose_);
+                POSE to = bustrofedon_vertices_[current_subgoal_idx_];
+
+                planner_->set_start_state(from);
+                planner_->set_goal_state(to);
+
+                std::vector<POSE> segment_raw, segment_optimized;
+                int result = planner_->plan(planning_timeout_, x_bounds, y_bounds, z_bounds, segment_raw, segment_optimized);
+
+                if (result == 1 && !segment_optimized.empty()) {
+                    nav_msgs::msg::Path segment_path_msg = poses_to_path(segment_optimized);
+                    path_pub_->publish(segment_path_msg);
+                    raw_path_pub_->publish(segment_path_msg);
+                    optimized_path_pub_->publish(segment_path_msg);
+                    current_path_ = segment_optimized;
+                    path_being_executed_ = true;
+                    planner_status_ = "PATH_PUBLISHED";
+                    coverage_replan_attempts_ = 0; // reset se va a buon fine
+
+                    // Se manca solo un vertice (cioè siamo al penultimo)
+                    if (current_subgoal_idx_ == bustrofedon_vertices_.size() - 2) {
+                        std_msgs::msg::String almost_done_msg;
+                        almost_done_msg.data = "cover_done";
+                        _debug_publisher->publish(almost_done_msg);
+                    }
+                } else {
+                    coverage_replan_attempts_++;
+                    RCLCPP_WARN(get_logger(), "Impossibile pianificare segmento bustrofedon %zu (tentativo %d/%d)", 
+                                current_subgoal_idx_, coverage_replan_attempts_, max_coverage_replan_attempts_);
+                    if (coverage_replan_attempts_ > max_coverage_replan_attempts_) {
+                        RCLCPP_WARN(get_logger(), "Max coverage replan attempts exceeded! Fermiamo il coverage.");
+                        planner_status_ = "MAX_REPLAN_EXCEEDED";
+                        coverage_active_ = false;
+                        nav_msgs::msg::Path empty_path;
+                        empty_path.header.stamp = this->get_clock()->now();
+                        empty_path.header.frame_id = reference_frame_;
+                        path_pub_->publish(empty_path);
+                        raw_path_pub_->publish(empty_path);
+                        optimized_path_pub_->publish(empty_path);
+                        return;
+                    }
+                    planner_status_ = "PLANNING_FAILED_NO_SOLUTION";
+                }
+                return;
+            }
+        }
+        else{
+            nav_msgs::msg::Path empty_path;
+            empty_path.header.stamp = this->get_clock()->now();
+            empty_path.header.frame_id = reference_frame_;
+            safe_cover_path_pub_->publish(empty_path);
         }
 
         // Planning successful
@@ -525,148 +721,227 @@ POSE PathPlannerNode::adjust_pose_to_valid(
     return pose;
 }
 
-std::vector<POSE> PathPlannerNode::nudge_and_filter_path(
-    const std::vector<geometry_msgs::msg::PoseStamped>& input_path,
-    PATH_PLANNER* planner,
-    double max_nudge,
-    double step)  {
+std::vector<POSE> PathPlannerNode::nudge_and_filter_path( 
+    const std::vector<geometry_msgs::msg::PoseStamped>& input_path, 
+    PATH_PLANNER* planner, double max_nudge, double step) 
+{
     std::vector<POSE> safe_poses;
+
     for (const auto& pose_stamped : input_path) {
         POSE candidate = geometry_pose_to_planner_pose(pose_stamped.pose);
 
-        // Controllo bounds
+        // 1. Controllo bounds
         if (candidate.position.x < workspace_x_min_ || candidate.position.x > workspace_x_max_ ||
             candidate.position.y < workspace_y_min_ || candidate.position.y > workspace_y_max_ ||
             candidate.position.z < workspace_z_min_ || candidate.position.z > workspace_z_max_) {
-            RCLCPP_WARN(rclcpp::get_logger("PathPlannerNode"),
-                        "Deleted point [%.2f, %.2f, %.2f]: out of workspace bounds",
+            RCLCPP_WARN(get_logger(), "Deleted point [%.2f, %.2f, %.2f]: out of workspace bounds",
                         candidate.position.x, candidate.position.y, candidate.position.z);
             continue;
         }
 
         double state[3] = {candidate.position.x, candidate.position.y, candidate.position.z};
-        bool found = false;
-
+        
+        // 2. Controllo DIRETTO delle collisioni (usa sempre il collision checker)
         if (planner->check_state(state)) {
             safe_poses.push_back(candidate);
             continue;
         }
 
-        // Prova a spostare radialmente in piano (x,y) e verso l'alto (z)
-        for (double r = step; r <= max_nudge && !found; r += step) {
-            for (double angle = 0; angle < 2*M_PI && !found; angle += M_PI/8) {
-                double nx = candidate.position.x + r * cos(angle);
-                double ny = candidate.position.y + r * sin(angle);
-                double nz = candidate.position.z;
-
-                // Controllo bounds anche per il punto nudgeato
-                if (nx < workspace_x_min_ || nx > workspace_x_max_ ||
-                    ny < workspace_y_min_ || ny > workspace_y_max_ ||
-                    nz < workspace_z_min_ || nz > workspace_z_max_) {
-                    continue;
-                }
-
-                double nstate[3] = {nx, ny, nz};
-                if (planner->check_state(nstate)) {
-                    candidate.position.x = nx;
-                    candidate.position.y = ny;
-                    safe_poses.push_back(candidate);
+        // 3. Se in collisione, cerca alternativa sicura - MA con logica migliorata
+        RCLCPP_DEBUG(get_logger(), "Point in collision [%.2f, %.2f, %.2f], seeking safe alternative",
+                    candidate.position.x, candidate.position.y, candidate.position.z);
+        
+        bool found = false;
+        
+        // Strategia: prima prova a salire verticalmente (spesso la soluzione migliore)
+        for (double z_offset = step; z_offset <= max_nudge && !found; z_offset += step) {
+            for (int sign = -1; sign <= 1 && !found; sign += 2) {
+                POSE test = candidate;
+                test.position.z += sign * z_offset;
+                
+                if (test.position.z < workspace_z_min_ || test.position.z > workspace_z_max_) continue;
+                
+                double test_state[3] = {test.position.x, test.position.y, test.position.z};
+                if (planner->check_state(test_state)) {
+                    safe_poses.push_back(test);
                     found = true;
-                    break;
-                }
-                // Prova anche a salire di quota
-                nz = candidate.position.z + r;
-                if (nx < workspace_x_min_ || nx > workspace_x_max_ ||
-                    ny < workspace_y_min_ || ny > workspace_y_max_ ||
-                    nz < workspace_z_min_ || nz > workspace_z_max_) {
-                    continue;
-                }
-                nstate[2] = nz;
-                if (planner->check_state(nstate)) {
-                    candidate.position.x = nx;
-                    candidate.position.y = ny;
-                    candidate.position.z = nz;
-                    safe_poses.push_back(candidate);
-                    found = true;
+                    RCLCPP_DEBUG(get_logger(), "Found safe alternative by changing Z: [%.2f, %.2f, %.2f] -> [%.2f, %.2f, %.2f]",
+                                candidate.position.x, candidate.position.y, candidate.position.z,
+                                test.position.x, test.position.y, test.position.z);
                     break;
                 }
             }
         }
+        
+        // Se non trovato con Z, prova spostamenti XY
         if (!found) {
-            RCLCPP_WARN(rclcpp::get_logger("PathPlannerNode"),
-                        "Deleted point [%.2f, %.2f, %.2f] from path: unable to find free position within bounds",
+            for (double r = step; r <= max_nudge && !found; r += step) {
+                for (double angle = 0; angle < 2*M_PI && !found; angle += M_PI/8) {
+                    POSE test = candidate;
+                    test.position.x += r * cos(angle);
+                    test.position.y += r * sin(angle);
+                    
+                    if (test.position.x < workspace_x_min_ || test.position.x > workspace_x_max_ ||
+                        test.position.y < workspace_y_min_ || test.position.y > workspace_y_max_) continue;
+                    
+                    double test_state[3] = {test.position.x, test.position.y, test.position.z};
+                    if (planner->check_state(test_state)) {
+                        safe_poses.push_back(test);
+                        found = true;
+                        RCLCPP_DEBUG(get_logger(), "Found safe alternative by XY nudge: [%.2f, %.2f, %.2f] -> [%.2f, %.2f, %.2f]",
+                                    candidate.position.x, candidate.position.y, candidate.position.z,
+                                    test.position.x, test.position.y, test.position.z);
+                        break;
+                    }
+                }
+            }
+        }
+        
+        if (!found) {
+            RCLCPP_WARN(get_logger(), "Deleted point [%.2f, %.2f, %.2f]: no safe alternative found",
                         candidate.position.x, candidate.position.y, candidate.position.z);
         }
     }
+    
     return safe_poses;
+}
+
+// Funzione che controlla se il segmento è libero (sample ogni 'step')
+bool PathPlannerNode::is_segment_valid(const POSE& a, const POSE& b, PATH_PLANNER* planner, double step) {
+    double dx = b.position.x - a.position.x;
+    double dy = b.position.y - a.position.y;
+    double dz = b.position.z - a.position.z;
+    double length = sqrt(dx*dx + dy*dy + dz*dz);
+    int n_steps = std::max(2, static_cast<int>(length / step));
+    for (int i = 1; i < n_steps; ++i) {
+        double t = static_cast<double>(i) / n_steps;
+        double x = a.position.x + t * dx;
+        double y = a.position.y + t * dy;
+        double z = a.position.z + t * dz;
+        double state[3] = {x, y, z};
+        if (!planner->check_state(state)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Funzione ricorsiva che inserisce waypoint intermedi finché il segmento è valido
+void PathPlannerNode::insert_safe_segment(
+    const POSE& a, const POSE& b, PATH_PLANNER* planner,
+    std::vector<POSE>& path, double step, int depth, int max_depth)
+{
+    if (depth > max_depth) {
+        RCLCPP_WARN(rclcpp::get_logger("PathPlannerNode"), "insert_safe_segment: max recursion depth reached");
+        return;
+    }
+    if (is_segment_valid(a, b, planner, step)) {
+        path.push_back(b);
+        return;
+    }
+
+    // Prova deviazioni laterali (in piano XY)
+    double dx = b.position.x - a.position.x;
+    double dy = b.position.y - a.position.y;
+    double dz = b.position.z - a.position.z;
+    double length = sqrt(dx*dx + dy*dy + dz*dz);
+    if (length < 1e-3) {
+        // Troppo vicini, fallback su punto medio
+        POSE mid = a;
+        mid.position.x = (a.position.x + b.position.x) / 2.0;
+        mid.position.y = (a.position.y + b.position.y) / 2.0;
+        mid.position.z = (a.position.z + b.position.z) / 2.0;
+        mid.orientation.w = b.orientation.w;
+        mid.orientation.x = b.orientation.x;
+        mid.orientation.y = b.orientation.y;
+        mid.orientation.z = b.orientation.z;
+        insert_safe_segment(a, mid, planner, path, step, depth + 1, max_depth);
+        insert_safe_segment(mid, b, planner, path, step, depth + 1, max_depth);
+        return;
+    }
+
+    // Calcola vettore ortogonale in XY
+    double ortho_x = -dy / length;
+    double ortho_y = dx / length;
+    double ortho_z = 0.0;
+
+    // Prova deviazioni a destra e sinistra
+    double lateral_dist = robot_radius_ + safety_margin_ + 0.2; // puoi regolare questo valore
+    for (int side = -1; side <= 1; side += 2) {
+        POSE mid = a;
+        mid.position.x = (a.position.x + b.position.x) / 2.0 + side * lateral_dist * ortho_x;
+        mid.position.y = (a.position.y + b.position.y) / 2.0 + side * lateral_dist * ortho_y;
+        mid.position.z = (a.position.z + b.position.z) / 2.0;
+        mid.orientation.w = b.orientation.w;
+        mid.orientation.x = b.orientation.x;
+        mid.orientation.y = b.orientation.y;
+        mid.orientation.z = b.orientation.z;
+
+        double state[3] = {mid.position.x, mid.position.y, mid.position.z};
+        if (planner->check_state(state)) {
+            // Se il punto deviato è valido, ricorsione sui due segmenti
+            insert_safe_segment(a, mid, planner, path, step, depth + 1, max_depth);
+            insert_safe_segment(mid, b, planner, path, step, depth + 1, max_depth);
+            return;
+        }
+    }
+
+    // Se nessuna deviazione funziona, fallback su punto medio classico
+    POSE mid = a;
+    mid.position.x = (a.position.x + b.position.x) / 2.0;
+    mid.position.y = (a.position.y + b.position.y) / 2.0;
+    mid.position.z = (a.position.z + b.position.z) / 2.0;
+    mid.orientation.w = b.orientation.w;
+    mid.orientation.x = b.orientation.x;
+    mid.orientation.y = b.orientation.y;
+    mid.orientation.z = b.orientation.z;
+    insert_safe_segment(a, mid, planner, path, step, depth + 1, max_depth);
+    insert_safe_segment(mid, b, planner, path, step, depth + 1, max_depth);
 }
 
 nav_msgs::msg::Path PathPlannerNode::generate_boustrophedon_path(
         const POSE& start_pose,
-        double length,    // lunghezza del rettangolo (asse principale, direzione dei segmenti)
-        double width,     // larghezza del rettangolo (asse ortogonale, per i passaggi)
-        int n_rows,       // numero di righe (colonne di copertura)
-        bool horizontal)  // true → segmenti lungo x, false → segmenti lungo y
-{
+        double length,    // lunghezza lungo x
+        double width,     // larghezza lungo y
+        int n_passes      // numero di passaggi (righe)
+) {
     nav_msgs::msg::Path path;
     path.header.stamp = this->get_clock()->now();
     path.header.frame_id = reference_frame_;
 
-    if (n_rows < 1) return path;
+    if (n_passes < 1) return path;
 
-    double rowSpacing = (n_rows > 1) ? (width / (n_rows - 1)) : 0.0;
+    double pass_spacing = (n_passes > 1) ? (width / (n_passes - 1)) : 0.0;
 
-    for (int row = 0; row < n_rows; ++row) {
+    for (int pass = 0; pass < n_passes; ++pass) {
         geometry_msgs::msg::PoseStamped p_start, p_end;
         p_start.header = path.header;
         p_end.header   = path.header;
 
-        if (horizontal) {
-            double y_offset = start_pose.position.y + row * rowSpacing;
+        double y_offset = start_pose.position.y + pass * pass_spacing;
 
-            p_start.pose.position.x = (row % 2 == 0) 
-                                        ? start_pose.position.x 
-                                        : start_pose.position.x + length;
-            p_end.pose.position.x   = (row % 2 == 0) 
-                                        ? start_pose.position.x + length 
-                                        : start_pose.position.x;
+        p_start.pose.position.x = (pass % 2 == 0)
+                                    ? start_pose.position.x
+                                    : start_pose.position.x + length;
+        p_end.pose.position.x   = (pass % 2 == 0)
+                                    ? start_pose.position.x + length
+                                    : start_pose.position.x;
 
-            p_start.pose.position.y = y_offset;
-            p_end.pose.position.y   = y_offset;
+        p_start.pose.position.y = y_offset;
+        p_end.pose.position.y   = y_offset;
 
-            p_start.pose.position.z = start_pose.position.z;
-            p_end.pose.position.z   = start_pose.position.z;
-
-        } else {
-            double x_offset = start_pose.position.x + row * rowSpacing;
-
-            p_start.pose.position.y = (row % 2 == 0) 
-                                        ? start_pose.position.y 
-                                        : start_pose.position.y + length;
-            p_end.pose.position.y   = (row % 2 == 0) 
-                                        ? start_pose.position.y + length 
-                                        : start_pose.position.y;
-
-            p_start.pose.position.x = x_offset;
-            p_end.pose.position.x   = x_offset;
-
-            p_start.pose.position.z = start_pose.position.z;
-            p_end.pose.position.z   = start_pose.position.z;
-        }
-
+        p_start.pose.position.z = start_pose.position.z;
+        p_end.pose.position.z   = start_pose.position.z;
         p_start.pose.orientation.w = start_pose.orientation.w;
         p_start.pose.orientation.x = start_pose.orientation.x;
         p_start.pose.orientation.y = start_pose.orientation.y;
         p_start.pose.orientation.z = start_pose.orientation.z;
+        p_end.pose.orientation.w = start_pose.orientation.w;
+        p_end.pose.orientation.x = start_pose.orientation.x;
+        p_end.pose.orientation.y = start_pose.orientation.y;
+        p_end.pose.orientation.z = start_pose.orientation.z;
 
-        p_end.pose.orientation.w   = start_pose.orientation.w;
-        p_end.pose.orientation.x   = start_pose.orientation.x;
-        p_end.pose.orientation.y   = start_pose.orientation.y;
-        p_end.pose.orientation.z   = start_pose.orientation.z;
-
-        if (row == 0) {
-            path.poses.push_back(p_start);
-        }
+        if (pass == 0) path.poses.push_back(p_start);
         path.poses.push_back(p_end);
     }
 
