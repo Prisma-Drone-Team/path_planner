@@ -302,26 +302,85 @@ void PathPlannerNode::status_timer_callback() {
 
     if (coverage_active_ && current_path_mode_ == "cover" && !bustrofedon_vertices_.empty()) {
         if (current_subgoal_idx_ < bustrofedon_vertices_.size()) {
-            const POSE& target = bustrofedon_vertices_[current_subgoal_idx_];
-            double dx = current_pose_.position.x - target.position.x;
-            double dy = current_pose_.position.y - target.position.y;
-            double dz = current_pose_.position.z - target.position.z;
+            // const POSE& target = bustrofedon_vertices_[current_subgoal_idx_];
+            const auto& last_waypoint = current_path_.back();
+            double dx = current_pose_.position.x - last_waypoint.position.x;
+            double dy = current_pose_.position.y - last_waypoint.position.y;
+            double dz = current_pose_.position.z - last_waypoint.position.z;
             double dist = sqrt(dx*dx + dy*dy + dz*dz);
             if (dist < 0.5) {
                 current_subgoal_idx_++;
                 if (current_subgoal_idx_ < bustrofedon_vertices_.size()) {
                     RCLCPP_INFO(get_logger(), "Arrivato al vertice %zu, passo al prossimo", current_subgoal_idx_ - 1);
-                    plan_path_to_goal(current_goal_);
-                } else {
+                    plan_segment_to_next_vertex();
+                } 
+                else {
                     coverage_active_ = false;
                     RCLCPP_INFO(get_logger(), "Coverage completato!");
-
                     std_msgs::msg::String done_msg;
                     done_msg.data = "cover_done";
                     _debug_publisher->publish(done_msg);
                 }
             }
+            else {
+                RCLCPP_INFO(get_logger(), "In rotta verso vertice %zu, distanza rimanente: %.2f m", current_subgoal_idx_, dist);
+            }
         }
+        else
+            RCLCPP_INFO(get_logger(), "vertici completati");
+    }
+}
+
+void PathPlannerNode::plan_segment_to_next_vertex() {
+    if (!coverage_active_ || current_subgoal_idx_ >= bustrofedon_vertices_.size()) return;
+
+    POSE from = geometry_pose_to_planner_pose(current_pose_);
+    POSE to = bustrofedon_vertices_[current_subgoal_idx_];
+
+    double x_bounds[2] = {workspace_x_min_, workspace_x_max_};
+    double y_bounds[2] = {workspace_y_min_, workspace_y_max_};
+    double z_bounds[2] = {workspace_z_min_, workspace_z_max_};
+
+
+    planner_->set_start_state(from);
+    planner_->set_goal_state(to);
+
+    std::vector<POSE> segment_raw, segment_optimized;
+    int result = planner_->plan(planning_timeout_, x_bounds, y_bounds, z_bounds, segment_raw, segment_optimized);
+
+    if (result == 1 && !segment_optimized.empty()) {
+        nav_msgs::msg::Path segment_path_msg = poses_to_path(segment_optimized);
+        path_pub_->publish(segment_path_msg);
+        raw_path_pub_->publish(segment_path_msg);
+        optimized_path_pub_->publish(segment_path_msg);
+        current_path_ = segment_optimized;
+        path_being_executed_ = true;
+        planner_status_ = "PATH_PUBLISHED";
+        coverage_replan_attempts_ = 0;
+
+        // (Opzionale) Messaggio quando manca solo un vertice
+        if (current_subgoal_idx_ == bustrofedon_vertices_.size() - 2) {
+            std_msgs::msg::String almost_done_msg;
+            almost_done_msg.data = "cover_almost_done";
+            _debug_publisher->publish(almost_done_msg);
+        }
+    } else {
+        coverage_replan_attempts_++;
+        RCLCPP_WARN(get_logger(), "Impossibile pianificare segmento bustrofedon %zu (tentativo %d/%d)", 
+                    current_subgoal_idx_, coverage_replan_attempts_, max_coverage_replan_attempts_);
+        if (coverage_replan_attempts_ > max_coverage_replan_attempts_) {
+            RCLCPP_WARN(get_logger(), "Max coverage replan attempts exceeded! Fermiamo il coverage.");
+            planner_status_ = "MAX_REPLAN_EXCEEDED";
+            coverage_active_ = false;
+            nav_msgs::msg::Path empty_path;
+            empty_path.header.stamp = this->get_clock()->now();
+            empty_path.header.frame_id = reference_frame_;
+            path_pub_->publish(empty_path);
+            raw_path_pub_->publish(empty_path);
+            optimized_path_pub_->publish(empty_path);
+            return;
+        }
+        planner_status_ = "PLANNING_FAILED_NO_SOLUTION";
     }
 }
 
@@ -506,7 +565,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         //     }
         // }
         else if (current_path_mode_ == "cover") {
-            // Genera i vertici del bustrofedon solo se è un nuovo goal
+            // 1. Genera e filtra i vertici SOLO una volta (nuovo goal)
             if (is_new_goal || bustrofedon_vertices_.empty()) {
                 POSE start_pose = optimized_poses.empty() ? geometry_pose_to_planner_pose(current_pose_) : optimized_poses.back();
                 double coverage_width = robot_radius_ * 2.0;
@@ -516,7 +575,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
                 auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_);
                 auto safe_cover = nudge_and_filter_path(cover_path.poses, planner_.get());
 
-                // VERIFICA DI SICUREZZA: controlla che il path di coverage sia effettivamente safe
+                // Filtro di sicurezza
                 std::vector<POSE> verified_cover;
                 for (const auto& pose : safe_cover) {
                     double state[3] = {pose.position.x, pose.position.y, pose.position.z};
@@ -524,7 +583,7 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
                         verified_cover.push_back(pose);
                     } else {
                         RCLCPP_WARN(get_logger(), "Removing unsafe coverage point: [%.2f, %.2f, %.2f]", 
-                                pose.position.x, pose.position.y, pose.position.z);
+                                    pose.position.x, pose.position.y, pose.position.z);
                     }
                 }
 
@@ -546,9 +605,11 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
                 coverage_replan_attempts_ = 0;
 
                 RCLCPP_INFO(get_logger(), "Generated safe coverage path with %zu vertices", bustrofedon_vertices_.size());
+                plan_segment_to_next_vertex();
+                return;
             }
 
-            // Pianifica solo il segmento corrente (dal punto attuale al prossimo vertice)
+            // 2. Pianifica SOLO il segmento verso il prossimo vertice
             if (coverage_active_ && current_subgoal_idx_ < bustrofedon_vertices_.size()) {
                 POSE from = geometry_pose_to_planner_pose(current_pose_);
                 POSE to = bustrofedon_vertices_[current_subgoal_idx_];
@@ -561,18 +622,18 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
 
                 if (result == 1 && !segment_optimized.empty()) {
                     nav_msgs::msg::Path segment_path_msg = poses_to_path(segment_optimized);
-                    path_pub_->publish(segment_path_msg);
                     raw_path_pub_->publish(segment_path_msg);
                     optimized_path_pub_->publish(segment_path_msg);
+                    path_pub_->publish(segment_path_msg);
                     current_path_ = segment_optimized;
                     path_being_executed_ = true;
                     planner_status_ = "PATH_PUBLISHED";
-                    coverage_replan_attempts_ = 0; // reset se va a buon fine
+                    coverage_replan_attempts_ = 0;
 
-                    // Se manca solo un vertice (cioè siamo al penultimo)
+                    // (Opzionale) Log: manca solo l'ultimo vertice
                     if (current_subgoal_idx_ == bustrofedon_vertices_.size() - 2) {
                         std_msgs::msg::String almost_done_msg;
-                        almost_done_msg.data = "cover_done";
+                        almost_done_msg.data = "cover_almost_done";
                         _debug_publisher->publish(almost_done_msg);
                     }
                 } else {

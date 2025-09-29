@@ -133,7 +133,8 @@ private:
     bool is_segment_valid(const POSE& a, const POSE& b, PATH_PLANNER* planner, double step);
     void insert_safe_segment(const POSE& a, const POSE& b, PATH_PLANNER* planner, std::vector<POSE>& path, double step, int depth, int max_depth = 10);
     bool is_position_in_unknown_area(double x, double y, double z);
-
+    void plan_segment_to_next_vertex();
+    
     // Helper functions
     void plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pose);
     nav_msgs::msg::Path poses_to_path(const std::vector<POSE>& poses);

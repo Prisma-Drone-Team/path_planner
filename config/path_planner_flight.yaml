@@ -36,8 +36,9 @@ path_planner_node:
     workspace_z_max: 2.0
     
     # Visualization parameters
-    enable_visualization: false  # Disable visualization for real flight
-    reference_frame: "map"
+    enable_visualization: false 
+    visualization_frame: "drone/map"
+    reference_frame: "drone/map"
 
 
     # zone dimension
