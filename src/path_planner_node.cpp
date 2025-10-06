@@ -302,7 +302,13 @@ void PathPlannerNode::status_timer_callback() {
 
     if (coverage_active_ && current_path_mode_ == "cover" && !bustrofedon_vertices_.empty()) {
         if (current_subgoal_idx_ < bustrofedon_vertices_.size()) {
-            // const POSE& target = bustrofedon_vertices_[current_subgoal_idx_];
+            if (current_path_.empty()) {
+                RCLCPP_WARN(get_logger(), "current_path_ vuoto: nessun path valido per il segmento corrente. Attendo nuovo path...");
+                std_msgs::msg::String done_msg;
+                done_msg.data = "cover_failed";
+                _debug_publisher->publish(done_msg);
+                return;
+            }
             const auto& last_waypoint = current_path_.back();
             double dx = current_pose_.position.x - last_waypoint.position.x;
             double dy = current_pose_.position.y - last_waypoint.position.y;
@@ -422,6 +428,9 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
             
             planner_status_ = "MAX_REPLAN_EXCEEDED";
             RCLCPP_WARN(get_logger(), "Send a new goal via: ros2 topic pub /move_base_simple/goal geometry_msgs/msg/PoseStamped ...");
+            std_msgs::msg::String almost_done_msg;
+	    almost_done_msg.data = "flyto_fail";
+	    _debug_publisher->publish(almost_done_msg);
             // TODO: publish failure state to gcs 
             return;
         }
