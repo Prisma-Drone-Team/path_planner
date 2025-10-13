@@ -64,36 +64,63 @@ path_planner/
 ### Main Parameters
 
 ```yaml
-path_planner_node:
-  ros__parameters:
-    # Planning
-    planning_timeout: 10.0        # Planning timeout (s)
-    robot_radius: 0.7            # Base robot radius for collisions (m)
-    safety_margin: 0.3           # Additional safety margin (m) - TOTAL: 1.0m
-    max_replan_attempts: 5       # Maximum replan attempts
-    
-    # OMPL Algorithm
-    rrt_range: 2.0              # RRT connection range
-    optimization_delta: 0.1     # Path optimization step
-    
-    # Collision Checking
-    collision_check_rate: 5.0   # Collision check frequency (Hz)
-    collision_check_step: 0.1   # Distance between check points (m)
-    
-    # Workspace Bounds
-    workspace_x_min: -1.0
-    workspace_x_max: 19.5
-    workspace_y_min: -1.0  
-    workspace_y_max: 15.0
-    workspace_z_min: 1.0
-    workspace_z_max: 2.0
+# CRITICAL: These parameters control which interpolator system is used
+enable_collision_checking: true/false        # Path planner collision responsibility
+enable_online_collision_checking: true/false # Real-time collision monitoring
+use_local_planner: true/false                # Interpolator type selection
 ```
 
-### Specialized Configurations
+#### Parameter Explanation:
 
-- **Simulation**: Wide bounds, high timeouts
-- **Real Flight**: Conservative bounds, reduced timeouts  
-- **Flight**: Optimized for flight performance
+- **`enable_collision_checking`**: Controls whether the path planner performs collision detection during planning
+  - `true`: Path planner ensures collision-free paths (for standard interpolator)
+  - `false`: Skip collision checking, rely on local planner (for local interpolator)
+
+- **`enable_online_collision_checking`**: Controls real-time collision monitoring of published paths
+  - `true`: Monitor paths continuously and trigger replanning if collisions detected
+  - `false`: No monitoring, assume paths remain valid
+
+- **`use_local_planner`**: Indicates which interpolator type the system expects
+  - `true`: Optimized for local_trajectory_interpolator with APF
+  - `false`: Optimized for standard trajectory_interpolator
+
+#### Parameter Combinations:
+
+**Standard Trajectory Interpolator System**:
+```yaml
+enable_collision_checking: true           # Path planner does ALL collision work
+enable_online_collision_checking: false  # No real-time monitoring needed
+use_local_planner: false                 # System expects trajectory_interpolator
+```
+
+**Local Trajectory Interpolator System**:
+```yaml
+enable_collision_checking: false         # Local planner handles detailed collisions
+enable_online_collision_checking: true   # Monitor for major obstacles/changes
+use_local_planner: true                  # System expects local_trajectory_interpolator
+```
+
+#### Integration Examples:
+
+**Standard Interpolator System**:
+```bash
+# Launch path planner with conservative settings
+ros2 launch path_planner path_planner.launch.py \
+  config_file:=config/path_planner_params.yaml
+
+# Launch standard trajectory interpolator
+ros2 run traj_interp trajectory_interpolator
+```
+
+**Local Interpolator System**:
+```bash
+# Launch path planner with optimized settings  
+ros2 launch path_planner path_planner.launch.py \
+  config_file:=config/path_planner_flight.yaml
+
+# Launch local trajectory interpolator
+ros2 run traj_interp local_trajectory_interpolator
+```
 
 ## Algorithms
 
@@ -158,7 +185,7 @@ safety_margin: 0.3    # Total: 1.0m safety zone
 The path planner integrates with:
 
 1. **babyk_drone_manager**: Receives goals and communicates status
-2. **traj_interp**: Provides paths for interpolation
+2. **Trajectory Interpolators**: Provides paths for execution (compatible with both)
 3. **RTABMap**: Receives octomap for collision detection
 4. **RViz**: Visualizes paths and collision markers
 
@@ -174,15 +201,6 @@ ros2 launch path_planner path_planner.launch.py \
 ```bash
 ros2 launch path_planner path_planner.launch.py \
   config_file:=config/path_planner_params.yaml
-```
-
-### With Custom Parameters
-```bash
-ros2 launch path_planner path_planner.launch.py \
-  config_file:=config/path_planner_params.yaml \
-  verbose:=true \
-  planning_timeout:=5.0 \
-  robot_radius:=0.3
 ```
 
 ## Troubleshooting

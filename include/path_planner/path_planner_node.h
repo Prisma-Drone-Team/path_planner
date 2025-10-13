@@ -43,10 +43,12 @@ private:
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
     rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr collision_marker_pub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr _debug_publisher;
+    rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr local_planner_enable_pub_;
 
     // Timer for status publishing
     rclcpp::TimerBase::SharedPtr status_timer_;
     rclcpp::TimerBase::SharedPtr collision_check_timer_;
+    rclcpp::TimerBase::SharedPtr background_replan_timer_;
     rclcpp::TimerBase::SharedPtr replan_timer_;
 
     // Path planner instance
@@ -94,9 +96,12 @@ private:
     double workspace_z_min_, workspace_z_max_;
     double collision_check_rate_;
     double collision_check_step_;
+    double collision_lookahead_distance_;
     bool verbose_planning_;
     bool enable_visualization_;
     bool enable_collision_checking_;
+    bool enable_online_collision_checking_;
+    bool use_local_planner_;
     std::string reference_frame_, visualization_frame_;
     double zone_length_; 
     double zone_width_;  
@@ -106,6 +111,7 @@ private:
     int segment_loiter_;  
     int coverage_replan_attempts_ = 0;
     int max_coverage_replan_attempts_ = 0;
+    int max_coverage_replan_attempts_base_ = 3;
 
     // Octomap storage
     std::shared_ptr<octomap::OcTree> octomap_;
@@ -113,6 +119,11 @@ private:
     std::vector<POSE> bustrofedon_vertices_;
     size_t current_subgoal_idx_ = 0;
     bool coverage_active_ = false;
+    
+    // Background replanning for collision avoidance
+    std::vector<POSE> backup_current_path_;
+    geometry_msgs::msg::Pose backup_current_goal_;
+    std::string backup_current_mode_;
 
     // Callback functions
     void goal_callback(const geometry_msgs::msg::PoseStamped::SharedPtr msg);
@@ -143,6 +154,11 @@ private:
     void publish_collision_marker(const geometry_msgs::msg::Point& point, bool is_collision);
     bool check_path_validity(const std::vector<POSE>& path, int start_idx = 0);
     bool check_path_validity_from_current_position(const std::vector<POSE>& path, int closest_waypoint_idx);
+    bool check_path_validity_from_current_position_optimized(const std::vector<POSE>& path, int start_idx);
+    bool check_path_validity_from_current_position_optimized_with_details(const std::vector<POSE>& path, int start_idx, int& collision_waypoint_idx);
+    void handle_collision_with_continued_tracking(int current_waypoint_idx, int collision_waypoint_idx);
+    void execute_background_replan(const geometry_msgs::msg::Pose& replan_start_pose);
+    void clear_navigation_state();
     int find_closest_waypoint_index();
     void request_replan();
     

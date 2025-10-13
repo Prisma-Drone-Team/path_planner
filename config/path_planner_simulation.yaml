@@ -26,13 +26,23 @@ path_planner_node:
     # Collision checking parameters
     collision_check_rate: 5.0   # Hz - frequency of collision checking
     collision_check_step: 0.1   # meters - distance between collision check points
-    enable_collision_checking: true
+    collision_lookahead_distance: 3.0  # meters - lookahead distance for collision checking
+    
+    # # traj_interp
+    # enable_collision_checking: true
+    # enable_online_collision_checking: false # Disable for classic architecture test
+    # use_local_planner: false      # Use original trajectory_interpolator
+    
+    # local_trajectory_interpolator
+    enable_collision_checking: false
+    enable_online_collision_checking: true # Disable for classic architecture test
+    use_local_planner: true      # Use original trajectory_interpolator
     
     # Workspace bounds (meters) - match trajectory_planner simulation bounds exactly
     workspace_x_min: -0.5
     workspace_x_max: 20.5       # Conservative bound like trajectory_planner x_valid_max
     workspace_y_min: -0.5
-    workspace_y_max: 15.5
+    workspace_y_max: 10.5
     workspace_z_min: 1.0
     workspace_z_max: 2.0
     
@@ -49,3 +59,6 @@ path_planner_node:
 
     radius_loiter: 1.0  # radius of loitering circle at end of path
     segment_loiter: 8   # number of segments in loitering circle
+    
+    # Coverage-specific replan parameters
+    max_coverage_replan_attempts: 3  # Maximum replan attempts for coverage mode

@@ -40,9 +40,12 @@ PathPlannerNode::PathPlannerNode()
     workspace_z_max_ = this->get_parameter("workspace_z_max").as_double();
     collision_check_rate_ = this->get_parameter("collision_check_rate").as_double();
     collision_check_step_ = this->get_parameter("collision_check_step").as_double();
+    collision_lookahead_distance_ = this->get_parameter("collision_lookahead_distance").as_double();
     verbose_planning_ = this->get_parameter("verbose_planning").as_bool();
     enable_visualization_ = this->get_parameter("enable_visualization").as_bool();
     enable_collision_checking_ = this->get_parameter("enable_collision_checking").as_bool();
+    enable_online_collision_checking_ = this->get_parameter("enable_online_collision_checking").as_bool();
+    use_local_planner_ = this->get_parameter("use_local_planner").as_bool();
     reference_frame_ = this->get_parameter("reference_frame").as_string();
     visualization_frame_ = this->get_parameter("visualization_frame").as_string();
     zone_length_ = this->get_parameter("length").as_double();
@@ -51,6 +54,7 @@ PathPlannerNode::PathPlannerNode()
     verse_ = this->get_parameter("verse").as_bool();
     radius_loiter_ = this->get_parameter("radius_loiter").as_double();
     segment_loiter_ = this->get_parameter("segment_loiter").as_int();
+    max_coverage_replan_attempts_base_ = this->get_parameter("max_coverage_replan_attempts").as_int();
 
     RCLCPP_INFO(get_logger(), "Path planner initialized with:");
     RCLCPP_INFO(get_logger(), "  path_topic: %s", path_topic_.c_str());
@@ -98,6 +102,9 @@ PathPlannerNode::PathPlannerNode()
         collision_marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>(collision_marker_topic_, 10);
         RCLCPP_INFO(get_logger(), "Visualization enabled on topic: %s", collision_marker_topic_.c_str());
     }
+    
+    // Publisher per abilitare/disabilitare local planner
+    local_planner_enable_pub_ = this->create_publisher<std_msgs::msg::Bool>("/local_planner_enable", 10);
 
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -171,7 +178,10 @@ void PathPlannerNode::declare_parameters() {
     // Collision checking parameters
     this->declare_parameter("collision_check_rate", 5.0);  // Hz
     this->declare_parameter("collision_check_step", 0.1);  // meters between check points
+    this->declare_parameter("collision_lookahead_distance", 3.0);  // meters - distance to check ahead
     this->declare_parameter("enable_collision_checking", true);
+    this->declare_parameter("enable_online_collision_checking", true);  // Enable online collision avoidance with local planner
+    this->declare_parameter("use_local_planner", false);  // Enable local trajectory interpolator with obstacle avoidance
     
     // Visualization parameters
     this->declare_parameter("enable_visualization", true);
@@ -185,6 +195,9 @@ void PathPlannerNode::declare_parameters() {
     this->declare_parameter("verse", true); 
     this->declare_parameter("radius_loiter", 1.0);
     this->declare_parameter("segment_loiter", 8);
+    
+    // Coverage mode parameters
+    this->declare_parameter("max_coverage_replan_attempts", 3);
 }
 
 void PathPlannerNode::goal_callback(const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
@@ -302,7 +315,13 @@ void PathPlannerNode::status_timer_callback() {
 
     if (coverage_active_ && current_path_mode_ == "cover" && !bustrofedon_vertices_.empty()) {
         if (current_subgoal_idx_ < bustrofedon_vertices_.size()) {
-            // const POSE& target = bustrofedon_vertices_[current_subgoal_idx_];
+            if (current_path_.empty()) {
+                RCLCPP_WARN(get_logger(), "current_path_ vuoto: nessun path valido per il segmento corrente. Attendo nuovo path...");
+                std_msgs::msg::String done_msg;
+                done_msg.data = "cover_failed";
+                _debug_publisher->publish(done_msg);
+                return;
+            }
             const auto& last_waypoint = current_path_.back();
             double dx = current_pose_.position.x - last_waypoint.position.x;
             double dy = current_pose_.position.y - last_waypoint.position.y;
@@ -341,11 +360,50 @@ void PathPlannerNode::plan_segment_to_next_vertex() {
     double y_bounds[2] = {workspace_y_min_, workspace_y_max_};
     double z_bounds[2] = {workspace_z_min_, workspace_z_max_};
 
-
     planner_->set_start_state(from);
     planner_->set_goal_state(to);
 
     std::vector<POSE> segment_raw, segment_optimized;
+    
+    // Se local planner è attivo, usa path diretto senza ottimizzazioni pesanti
+    if (use_local_planner_ && enable_online_collision_checking_) {
+        RCLCPP_INFO(get_logger(), "Local planner active - using direct path planning for coverage segment %zu", current_subgoal_idx_);
+        
+        // Crea un path diretto dal punto corrente al vertice target
+        std::vector<POSE> direct_path;
+        direct_path.push_back(from);
+        direct_path.push_back(to);
+        
+        // Usa il path diretto come risultato
+        segment_raw = direct_path;
+        segment_optimized = direct_path;
+        
+        // Considera sempre successo per il path diretto (il local planner gestirà gli ostacoli)
+        int result = 1;
+        
+        if (result == 1) {
+            nav_msgs::msg::Path segment_path_msg = poses_to_path(segment_optimized);
+            path_pub_->publish(segment_path_msg);
+            raw_path_pub_->publish(segment_path_msg);
+            optimized_path_pub_->publish(segment_path_msg);
+            current_path_ = segment_optimized;
+            path_being_executed_ = true;
+            planner_status_ = "PATH_PUBLISHED_DIRECT";
+            coverage_replan_attempts_ = 0;
+
+            RCLCPP_INFO(get_logger(), "Direct path to coverage vertex %zu published (local planner will handle obstacles)", current_subgoal_idx_);
+            
+            // (Opzionale) Messaggio quando manca solo un vertice
+            if (current_subgoal_idx_ == bustrofedon_vertices_.size() - 2) {
+                std_msgs::msg::String almost_done_msg;
+                almost_done_msg.data = "cover_almost_done";
+                _debug_publisher->publish(almost_done_msg);
+            }
+            return;
+        }
+    }
+    
+    // Modalità standard con RRT planning completo
     int result = planner_->plan(planning_timeout_, x_bounds, y_bounds, z_bounds, segment_raw, segment_optimized);
 
     if (result == 1 && !segment_optimized.empty()) {
@@ -369,15 +427,8 @@ void PathPlannerNode::plan_segment_to_next_vertex() {
         RCLCPP_WARN(get_logger(), "Impossibile pianificare segmento bustrofedon %zu (tentativo %d/%d)", 
                     current_subgoal_idx_, coverage_replan_attempts_, max_coverage_replan_attempts_);
         if (coverage_replan_attempts_ > max_coverage_replan_attempts_) {
-            RCLCPP_WARN(get_logger(), "Max coverage replan attempts exceeded! Fermiamo il coverage.");
-            planner_status_ = "MAX_REPLAN_EXCEEDED";
-            coverage_active_ = false;
-            nav_msgs::msg::Path empty_path;
-            empty_path.header.stamp = this->get_clock()->now();
-            empty_path.header.frame_id = reference_frame_;
-            path_pub_->publish(empty_path);
-            raw_path_pub_->publish(empty_path);
-            optimized_path_pub_->publish(empty_path);
+            RCLCPP_WARN(get_logger(), "Max coverage replan attempts exceeded! Stopping coverage.");
+            clear_navigation_state();
             return;
         }
         planner_status_ = "PLANNING_FAILED_NO_SOLUTION";
@@ -406,43 +457,23 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         // This is a replan attempt, increment counter and check limit
         current_replan_attempts_++;
         if (current_replan_attempts_ > max_replan_attempts_ && current_path_mode_ != "cover") {
-            RCLCPP_WARN(get_logger(), "Maximum replan attempts (%d) exceeded. Clearing goal.", max_replan_attempts_);
-            
-            // Clear the current goal
-            current_goal_.position.x = 0.0;
-            current_goal_.position.y = 0.0;
-            current_goal_.position.z = 0.0;
-            current_replan_attempts_ = 0;
-            
-            // Publish empty path to stop trajectory execution
-            nav_msgs::msg::Path empty_path;
-            empty_path.header.stamp = this->get_clock()->now();
-            empty_path.header.frame_id = reference_frame_;
-            path_pub_->publish(empty_path);
-            
-            planner_status_ = "MAX_REPLAN_EXCEEDED";
-            RCLCPP_WARN(get_logger(), "Send a new goal via: ros2 topic pub /move_base_simple/goal geometry_msgs/msg/PoseStamped ...");
+            RCLCPP_WARN(get_logger(), "Maximum replan attempts (%d) exceeded for mode '%s'. Clearing goal.", 
+                       max_replan_attempts_, current_path_mode_.c_str());
+            clear_navigation_state();
             // TODO: publish failure state to gcs 
             return;
         }
         else if (current_path_mode_ == "cover") {
             if (coverage_replan_attempts_ > max_coverage_replan_attempts_) {
                 RCLCPP_WARN(get_logger(), "Maximum coverage replan attempts (%d) exceeded. Stopping coverage.", max_coverage_replan_attempts_);
-                // Clear the current goal
-                current_goal_.position.x = 0.0;
-                current_goal_.position.y = 0.0;
-                current_goal_.position.z = 0.0;
-                current_replan_attempts_ = 0;
-                coverage_replan_attempts_ = 0;
-                coverage_active_ = false;
-                // Publish empty path to stop trajectory execution
-                nav_msgs::msg::Path empty_path;
-                empty_path.header.stamp = this->get_clock()->now();
-                empty_path.header.frame_id = reference_frame_;
-                path_pub_->publish(empty_path);
-                planner_status_ = "MAX_REPLAN_EXCEEDED";
-                RCLCPP_WARN(get_logger(), "Send a new goal via: ros2 topic pub /move_base_simple/goal geometry_msgs/msg/PoseStamped ...");
-                // TODO: publish failure state to gcs
+                clear_navigation_state();
+                return;
+            }
+        }
+        else if (current_path_mode_ == "circle") {
+            if (current_replan_attempts_ > max_replan_attempts_) {
+                RCLCPP_WARN(get_logger(), "Maximum circle replan attempts (%d) exceeded. Stopping circle navigation.", max_replan_attempts_);
+                clear_navigation_state();
                 return;
             }
         }
@@ -498,8 +529,31 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
             if (!optimized_poses.empty()) {
                 POSE goal_pose = optimized_poses.back();
                 nav_msgs::msg::Path circle_path = generate_circle_path(goal_pose, radius_loiter_, segment_loiter_);
-                auto safe_circle = nudge_and_filter_path(circle_path.poses, planner_.get());
-                optimized_poses.insert(optimized_poses.end(), safe_circle.begin(), safe_circle.end());
+                RCLCPP_INFO(get_logger(), "Generated circle path with %zu points around [%.2f, %.2f, %.2f] with radius %.2f", 
+                           circle_path.poses.size(), goal_pose.position.x, goal_pose.position.y, goal_pose.position.z, radius_loiter_);
+                
+                // Se local planner è attivo, usa il percorso circolare diretto senza filtraggio pesante
+                if (use_local_planner_ && enable_online_collision_checking_) {
+                    RCLCPP_INFO(get_logger(), "Local planner active - using direct circle path without filtering (local planner will handle obstacles)");
+                    // Aggiungi tutti i punti del cerchio senza filtraggio
+                    for (const auto& pose_stamped : circle_path.poses) {
+                        optimized_poses.push_back(geometry_pose_to_planner_pose(pose_stamped.pose));
+                    }
+                } else {
+                    // Modalità standard con filtraggio completo per obstacle avoidance
+                    auto safe_circle = nudge_and_filter_path(circle_path.poses, planner_.get());
+                    RCLCPP_INFO(get_logger(), "After filtering: %zu safe circle points remaining", safe_circle.size());
+                    
+                    if (safe_circle.empty()) {
+                        RCLCPP_WARN(get_logger(), "Circle path completely filtered out! Using original circle path without collision checking for now.");
+                        // Fallback: use original circle path points
+                        for (const auto& pose_stamped : circle_path.poses) {
+                            optimized_poses.push_back(geometry_pose_to_planner_pose(pose_stamped.pose));
+                        }
+                    } else {
+                        optimized_poses.insert(optimized_poses.end(), safe_circle.begin(), safe_circle.end());
+                    }
+                }
             }
         } 
         // else if (current_path_mode_ == "cover") {
@@ -564,97 +618,133 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
         //         optimized_poses.insert(optimized_poses.end(), full_coverage_path.begin(), full_coverage_path.end());
         //     }
         // }
+        // Nel plan_path_to_goal, sostituisci la sezione "cover" con:
         else if (current_path_mode_ == "cover") {
-            // 1. Genera e filtra i vertici SOLO una volta (nuovo goal)
-            if (is_new_goal || bustrofedon_vertices_.empty()) {
+            if (!optimized_poses.empty()) {
                 POSE start_pose = optimized_poses.empty() ? geometry_pose_to_planner_pose(current_pose_) : optimized_poses.back();
-                double coverage_width = robot_radius_ * 2.0;
-                int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
-                zone_columns_ = columns;
-
-                auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_);
-                auto safe_cover = nudge_and_filter_path(cover_path.poses, planner_.get());
-
-                // Filtro di sicurezza
-                std::vector<POSE> verified_cover;
-                for (const auto& pose : safe_cover) {
-                    double state[3] = {pose.position.x, pose.position.y, pose.position.z};
-                    if (planner_->check_state(state)) {
-                        verified_cover.push_back(pose);
-                    } else {
-                        RCLCPP_WARN(get_logger(), "Removing unsafe coverage point: [%.2f, %.2f, %.2f]", 
-                                    pose.position.x, pose.position.y, pose.position.z);
+                
+                // ✅ LOGICA SEMPLIFICATA per local planner attivo
+                if (use_local_planner_ && enable_online_collision_checking_) {
+                    RCLCPP_INFO(get_logger(), "🤖 Local planner active - sending complete boustrophedon path (local planner will handle obstacle avoidance)");
+                    
+                    // 1. Genera il path bustrofedico completo
+                    double coverage_width = robot_radius_ * 2.0;
+                    int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
+                    zone_columns_ = columns;
+                    
+                    auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_);
+                    
+                    // 2. Converti direttamente in POSE (senza filtraggio pesante)
+                    std::vector<POSE> complete_coverage_path;
+                    for (const auto& pose_stamped : cover_path.poses) {
+                        complete_coverage_path.push_back(geometry_pose_to_planner_pose(pose_stamped.pose));
                     }
+                    
+                    // 3. Aggiungi tutto al path ottimizzato
+                    optimized_poses.insert(optimized_poses.end(), complete_coverage_path.begin(), complete_coverage_path.end());
+                    
+                    // 4. Pubblica il path completo
+                    nav_msgs::msg::Path complete_cover_path_msg = poses_to_path(complete_coverage_path);
+                    complete_cover_path_msg.header.stamp = this->get_clock()->now();
+                    complete_cover_path_msg.header.frame_id = reference_frame_;
+                    safe_cover_path_pub_->publish(complete_cover_path_msg);
+                    
+                    // 5. Reset coverage state (non serve gestione segmenti)
+                    coverage_active_ = false;
+                    bustrofedon_vertices_.clear();
+                    current_subgoal_idx_ = 0;
+                    
+                    RCLCPP_INFO(get_logger(), "✅ Complete boustrophedon path sent with %zu waypoints (local planner will handle online obstacle avoidance)", 
+                            complete_coverage_path.size());
                 }
+                else {
+                    // ✅ LOGICA ORIGINALE per collision checking offline (gestione segmenti)
+                    RCLCPP_INFO(get_logger(), "🛡️ Offline collision checking - using segment-by-segment coverage planning");
+                    
+                    // Genera e filtra i vertici SOLO una volta (nuovo goal)
+                    if (is_new_goal || bustrofedon_vertices_.empty()) {
+                        double coverage_width = robot_radius_ * 2.0;
+                        int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
+                        zone_columns_ = columns;
 
-                if (verified_cover.empty()) {
-                    RCLCPP_ERROR(get_logger(), "Coverage path is completely unsafe! Cannot proceed.");
-                    planner_status_ = "COVERAGE_PATH_UNSAFE";
-                    return;
-                }
+                        auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_);
+                        auto safe_cover = nudge_and_filter_path(cover_path.poses, planner_.get());
 
-                nav_msgs::msg::Path safe_cover_path_msg = poses_to_path(verified_cover);
-                safe_cover_path_msg.header.stamp = this->get_clock()->now();
-                safe_cover_path_msg.header.frame_id = reference_frame_;
-                safe_cover_path_pub_->publish(safe_cover_path_msg);
+                        // Filtro di sicurezza
+                        std::vector<POSE> verified_cover;
+                        for (const auto& pose : safe_cover) {
+                            double state[3] = {pose.position.x, pose.position.y, pose.position.z};
+                            if (planner_->check_state(state)) {
+                                verified_cover.push_back(pose);
+                            } else {
+                                RCLCPP_WARN(get_logger(), "Removing unsafe coverage point: [%.2f, %.2f, %.2f]", 
+                                            pose.position.x, pose.position.y, pose.position.z);
+                            }
+                        }
 
-                bustrofedon_vertices_ = verified_cover;
-                current_subgoal_idx_ = 0;
-                coverage_active_ = true;
-                max_coverage_replan_attempts_ = static_cast<int>(bustrofedon_vertices_.size()) * max_replan_attempts_;
-                coverage_replan_attempts_ = 0;
+                        if (verified_cover.empty()) {
+                            RCLCPP_ERROR(get_logger(), "Coverage path is completely unsafe! Cannot proceed.");
+                            planner_status_ = "COVERAGE_PATH_UNSAFE";
+                            return;
+                        }
 
-                RCLCPP_INFO(get_logger(), "Generated safe coverage path with %zu vertices", bustrofedon_vertices_.size());
-                plan_segment_to_next_vertex();
-                return;
-            }
+                        nav_msgs::msg::Path safe_cover_path_msg = poses_to_path(verified_cover);
+                        safe_cover_path_msg.header.stamp = this->get_clock()->now();
+                        safe_cover_path_msg.header.frame_id = reference_frame_;
+                        safe_cover_path_pub_->publish(safe_cover_path_msg);
 
-            // 2. Pianifica SOLO il segmento verso il prossimo vertice
-            if (coverage_active_ && current_subgoal_idx_ < bustrofedon_vertices_.size()) {
-                POSE from = geometry_pose_to_planner_pose(current_pose_);
-                POSE to = bustrofedon_vertices_[current_subgoal_idx_];
+                        bustrofedon_vertices_ = verified_cover;
+                        current_subgoal_idx_ = 0;
+                        coverage_active_ = true;
+                        max_coverage_replan_attempts_ = std::max(max_coverage_replan_attempts_base_, 
+                                                                static_cast<int>(bustrofedon_vertices_.size()) * max_coverage_replan_attempts_base_);
+                        coverage_replan_attempts_ = 0;
 
-                planner_->set_start_state(from);
-                planner_->set_goal_state(to);
-
-                std::vector<POSE> segment_raw, segment_optimized;
-                int result = planner_->plan(planning_timeout_, x_bounds, y_bounds, z_bounds, segment_raw, segment_optimized);
-
-                if (result == 1 && !segment_optimized.empty()) {
-                    nav_msgs::msg::Path segment_path_msg = poses_to_path(segment_optimized);
-                    raw_path_pub_->publish(segment_path_msg);
-                    optimized_path_pub_->publish(segment_path_msg);
-                    path_pub_->publish(segment_path_msg);
-                    current_path_ = segment_optimized;
-                    path_being_executed_ = true;
-                    planner_status_ = "PATH_PUBLISHED";
-                    coverage_replan_attempts_ = 0;
-
-                    // (Opzionale) Log: manca solo l'ultimo vertice
-                    if (current_subgoal_idx_ == bustrofedon_vertices_.size() - 2) {
-                        std_msgs::msg::String almost_done_msg;
-                        almost_done_msg.data = "cover_almost_done";
-                        _debug_publisher->publish(almost_done_msg);
-                    }
-                } else {
-                    coverage_replan_attempts_++;
-                    RCLCPP_WARN(get_logger(), "Impossibile pianificare segmento bustrofedon %zu (tentativo %d/%d)", 
-                                current_subgoal_idx_, coverage_replan_attempts_, max_coverage_replan_attempts_);
-                    if (coverage_replan_attempts_ > max_coverage_replan_attempts_) {
-                        RCLCPP_WARN(get_logger(), "Max coverage replan attempts exceeded! Fermiamo il coverage.");
-                        planner_status_ = "MAX_REPLAN_EXCEEDED";
-                        coverage_active_ = false;
-                        nav_msgs::msg::Path empty_path;
-                        empty_path.header.stamp = this->get_clock()->now();
-                        empty_path.header.frame_id = reference_frame_;
-                        path_pub_->publish(empty_path);
-                        raw_path_pub_->publish(empty_path);
-                        optimized_path_pub_->publish(empty_path);
+                        RCLCPP_INFO(get_logger(), "Generated safe coverage path with %zu vertices", bustrofedon_vertices_.size());
+                        plan_segment_to_next_vertex();
                         return;
                     }
-                    planner_status_ = "PLANNING_FAILED_NO_SOLUTION";
+
+                    // Pianifica SOLO il segmento verso il prossimo vertice
+                    if (coverage_active_ && current_subgoal_idx_ < bustrofedon_vertices_.size()) {
+                        POSE from = geometry_pose_to_planner_pose(current_pose_);
+                        POSE to = bustrofedon_vertices_[current_subgoal_idx_];
+
+                        planner_->set_start_state(from);
+                        planner_->set_goal_state(to);
+
+                        std::vector<POSE> segment_raw, segment_optimized;
+                        int result = planner_->plan(planning_timeout_, x_bounds, y_bounds, z_bounds, segment_raw, segment_optimized);
+
+                        if (result == 1 && !segment_optimized.empty()) {
+                            nav_msgs::msg::Path segment_path_msg = poses_to_path(segment_optimized);
+                            raw_path_pub_->publish(segment_path_msg);
+                            optimized_path_pub_->publish(segment_path_msg);
+                            path_pub_->publish(segment_path_msg);
+                            current_path_ = segment_optimized;
+                            path_being_executed_ = true;
+                            planner_status_ = "PATH_PUBLISHED";
+                            coverage_replan_attempts_ = 0;
+
+                            if (current_subgoal_idx_ == bustrofedon_vertices_.size() - 2) {
+                                std_msgs::msg::String almost_done_msg;
+                                almost_done_msg.data = "cover_almost_done";
+                                _debug_publisher->publish(almost_done_msg);
+                            }
+                        } else {
+                            coverage_replan_attempts_++;
+                            RCLCPP_WARN(get_logger(), "Impossibile pianificare segmento bustrofedon %zu (tentativo %d/%d)", 
+                                        current_subgoal_idx_, coverage_replan_attempts_, max_coverage_replan_attempts_);
+                            if (coverage_replan_attempts_ > max_coverage_replan_attempts_) {
+                                RCLCPP_WARN(get_logger(), "Max coverage replan attempts exceeded! Stopping coverage.");
+                                clear_navigation_state();
+                                return;
+                            }
+                            planner_status_ = "PLANNING_FAILED_NO_SOLUTION";
+                        }
+                        return;
+                    }
                 }
-                return;
             }
         }
         else{
@@ -1142,6 +1232,18 @@ void PathPlannerNode::collision_check_timer_callback() {
         return;
     }
     
+    // Pubblica stato del local planner in base alla modalità
+    std_msgs::msg::Bool local_planner_enable_msg;
+    local_planner_enable_msg.data = use_local_planner_ && enable_online_collision_checking_;
+    local_planner_enable_pub_->publish(local_planner_enable_msg);
+    
+    // Se il local planner è attivo, non fare collision checking offline
+    // Il local planner gestirà l'obstacle avoidance online
+    if (use_local_planner_ && enable_online_collision_checking_) {
+        RCLCPP_DEBUG(get_logger(), "Local planner active - skipping offline collision checking");
+        return;
+    }
+    
     // Find the closest waypoint to current drone position
     int closest_waypoint_idx = find_closest_waypoint_index();
     if (closest_waypoint_idx < 0) {
@@ -1158,14 +1260,23 @@ void PathPlannerNode::collision_check_timer_callback() {
     bool is_landing_movement = is_vertical_landing_movement(current_drone_pose, target_wp);
     
     if (is_landing_movement || current_path_mode_ == "land" || current_path_mode_ == "takeoff") {
-        RCLCPP_WARN(get_logger(), "Takeoff/Landing detected - skipping collision detection, allowing descent");
+        RCLCPP_DEBUG(get_logger(), "Takeoff/Landing detected - skipping collision detection, allowing descent");
         return; // Skip collision detection for landing movements
     }
     
     // Check path validity starting from the closest waypoint (from current drone position)
-    if (!check_path_validity_from_current_position(current_path_, closest_waypoint_idx)) {
-        RCLCPP_WARN(get_logger(), "Collision detected ahead from current position! Requesting replan and stopping trajectory.");
-        request_replan();
+    // Only check a limited lookahead distance to avoid false positives from distant obstacles
+    int collision_waypoint_idx = -1;
+    if (!check_path_validity_from_current_position_optimized_with_details(current_path_, closest_waypoint_idx, collision_waypoint_idx)) {
+        // Add a small delay between collision detection and replan to avoid thrashing
+        static auto last_replan_time = std::chrono::steady_clock::now();
+        auto now = std::chrono::steady_clock::now();
+        auto time_since_last_replan = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_replan_time);
+        
+        if (time_since_last_replan.count() > 500) { // 500ms minimum between replans
+            last_replan_time = now;
+            handle_collision_with_continued_tracking(closest_waypoint_idx, collision_waypoint_idx);
+        }
     }
 }
 
@@ -1260,12 +1371,20 @@ void PathPlannerNode::request_replan() {
     
     RCLCPP_INFO(get_logger(), "Collision detected! Requesting replan from collision position.");
     
-    // Start replanning immediately using the saved collision position
+    // Handle replan based on current mode
     if (current_goal_.position.x != 0.0 || current_goal_.position.y != 0.0 || current_goal_.position.z != 0.0) {
-        RCLCPP_INFO(get_logger(), "Starting replan from collision position [%.3f, %.3f, %.3f] to goal [%.3f, %.3f, %.3f]", 
+        RCLCPP_INFO(get_logger(), "Starting replan from collision position [%.3f, %.3f, %.3f] to goal [%.3f, %.3f, %.3f] (mode: %s)", 
                    collision_position_.position.x, collision_position_.position.y, collision_position_.position.z,
-                   current_goal_.position.x, current_goal_.position.y, current_goal_.position.z);
-        plan_path_to_goal(current_goal_);
+                   current_goal_.position.x, current_goal_.position.y, current_goal_.position.z, current_path_mode_.c_str());
+        
+        // Handle specific replan logic per mode
+        if (current_path_mode_ == "cover" && coverage_active_) {
+            // For coverage, restart current segment planning
+            plan_segment_to_next_vertex();
+        } else {
+            // For flyto, circle, and other modes, standard replan
+            plan_path_to_goal(current_goal_);
+        }
     } else {
         RCLCPP_WARN(get_logger(), "No valid goal for replan");
     }
@@ -1457,6 +1576,329 @@ bool PathPlannerNode::check_landing_zone_safety(double x, double y, double z)
     RCLCPP_INFO(get_logger(), "Landing zone safe: cleared cylinder radius %.1fm from [%.2f, %.2f] down to %.2f", 
                landing_zone_radius, x, y, z);
     return true;
+}
+
+bool PathPlannerNode::check_path_validity_from_current_position_optimized(const std::vector<POSE>& path, int start_idx) {
+    if (path.empty() || !planner_) {
+        return false;
+    }
+    
+    // Only check a limited lookahead distance to reduce false positives
+    double max_lookahead_distance = collision_lookahead_distance_;
+    double current_distance = 0.0;
+    
+    double step = collision_check_step_;
+    
+    for (size_t i = start_idx; i < path.size() - 1 && current_distance < max_lookahead_distance; i++) {
+        // Get current and next waypoint
+        POSE current_wp = path[i];
+        POSE next_wp = path[i + 1];
+        
+        // Calculate direction vector and segment length
+        double dx = next_wp.position.x - current_wp.position.x;
+        double dy = next_wp.position.y - current_wp.position.y;
+        double dz = next_wp.position.z - current_wp.position.z;
+        double segment_length = sqrt(dx*dx + dy*dy + dz*dz);
+        
+        if (segment_length == 0) continue;
+        
+        // Update total distance
+        current_distance += segment_length;
+        if (current_distance > max_lookahead_distance) {
+            // Only check partial segment up to max lookahead
+            segment_length = segment_length - (current_distance - max_lookahead_distance);
+        }
+        
+        // Normalize direction
+        dx /= (segment_length > 0 ? segment_length : 1.0);
+        dy /= (segment_length > 0 ? segment_length : 1.0);
+        dz /= (segment_length > 0 ? segment_length : 1.0);
+        
+        // Check points along the segment with increased step size for efficiency
+        double check_distance = 0.0;
+        while (check_distance < segment_length) {
+            double check_x = current_wp.position.x + dx * check_distance;
+            double check_y = current_wp.position.y + dy * check_distance;
+            double check_z = current_wp.position.z + dz * check_distance;
+            
+            // Create state for collision checking
+            double state[3] = {check_x, check_y, check_z};
+            
+            // Check collision
+            bool is_valid = planner_->check_state(state);
+            
+            // Publish visualization marker if enabled
+            if (enable_visualization_) {
+                geometry_msgs::msg::Point marker_point;
+                marker_point.x = check_x;
+                marker_point.y = check_y;
+                marker_point.z = check_z;
+                publish_collision_marker(marker_point, !is_valid);
+            }
+            
+            if (!is_valid) {
+                // Special handling for landing: check if we're descending vertically
+                bool is_landing_movement = is_vertical_landing_movement(current_wp, next_wp);
+                
+                if (is_landing_movement) {
+                    // For landing movements, skip collision detection completely
+                    RCLCPP_DEBUG(get_logger(), "Landing movement detected - skipping collision check and continuing descent");
+                    check_distance += step;
+                    continue;
+                } else {
+                    // Normal movement - collision detected within lookahead range
+                    RCLCPP_WARN(get_logger(), "Collision detected at point [%.3f, %.3f, %.3f] within %.1fm lookahead on segment %zu->%zu", 
+                               check_x, check_y, check_z, max_lookahead_distance, i, i+1);
+                    
+                    // Save collision position for replan start
+                    collision_position_.position.x = current_pose_.position.x;
+                    collision_position_.position.y = current_pose_.position.y;
+                    collision_position_.position.z = current_pose_.position.z;
+                    collision_position_.orientation = current_pose_.orientation;
+                    
+                    return false;
+                }
+            }
+            
+            check_distance += step;
+        }
+    }
+    
+    return true; // No collision detected within lookahead range
+}
+
+bool PathPlannerNode::check_path_validity_from_current_position_optimized_with_details(const std::vector<POSE>& path, int start_idx, int& collision_waypoint_idx) {
+    collision_waypoint_idx = -1; // Initialize to no collision
+    
+    if (path.empty() || !planner_) {
+        return false;
+    }
+    
+    // Only check a limited lookahead distance to reduce false positives
+    double max_lookahead_distance = collision_lookahead_distance_;
+    double current_distance = 0.0;
+    
+    double step = collision_check_step_;
+    
+    for (size_t i = start_idx; i < path.size() - 1 && current_distance < max_lookahead_distance; i++) {
+        // Get current and next waypoint
+        POSE current_wp = path[i];
+        POSE next_wp = path[i + 1];
+        
+        // Calculate direction vector and segment length
+        double dx = next_wp.position.x - current_wp.position.x;
+        double dy = next_wp.position.y - current_wp.position.y;
+        double dz = next_wp.position.z - current_wp.position.z;
+        double segment_length = sqrt(dx*dx + dy*dy + dz*dz);
+        
+        if (segment_length == 0) continue;
+        
+        // Update total distance
+        current_distance += segment_length;
+        if (current_distance > max_lookahead_distance) {
+            // Only check partial segment up to max lookahead
+            segment_length = segment_length - (current_distance - max_lookahead_distance);
+        }
+        
+        // Normalize direction
+        dx /= (segment_length > 0 ? segment_length : 1.0);
+        dy /= (segment_length > 0 ? segment_length : 1.0);
+        dz /= (segment_length > 0 ? segment_length : 1.0);
+        
+        // Check points along the segment with increased step size for efficiency
+        double check_distance = 0.0;
+        while (check_distance < segment_length) {
+            double check_x = current_wp.position.x + dx * check_distance;
+            double check_y = current_wp.position.y + dy * check_distance;
+            double check_z = current_wp.position.z + dz * check_distance;
+            
+            // Create state for collision checking
+            double state[3] = {check_x, check_y, check_z};
+            
+            // Check collision
+            bool is_valid = planner_->check_state(state);
+            
+            // Publish visualization marker if enabled
+            if (enable_visualization_) {
+                geometry_msgs::msg::Point marker_point;
+                marker_point.x = check_x;
+                marker_point.y = check_y;
+                marker_point.z = check_z;
+                publish_collision_marker(marker_point, !is_valid);
+            }
+            
+            if (!is_valid) {
+                // Special handling for landing: check if we're descending vertically
+                bool is_landing_movement = is_vertical_landing_movement(current_wp, next_wp);
+                
+                if (is_landing_movement) {
+                    // For landing movements, skip collision detection completely
+                    RCLCPP_DEBUG(get_logger(), "Landing movement detected - skipping collision check and continuing descent");
+                    check_distance += step;
+                    continue;
+                } else {
+                    // Normal movement - collision detected within lookahead range
+                    collision_waypoint_idx = static_cast<int>(i); // Store collision waypoint index
+                    RCLCPP_WARN(get_logger(), "Collision detected at point [%.3f, %.3f, %.3f] within %.1fm lookahead on segment %zu->%zu", 
+                               check_x, check_y, check_z, max_lookahead_distance, i, i+1);
+                    
+                    // Save collision position for replan start
+                    collision_position_.position.x = current_pose_.position.x;
+                    collision_position_.position.y = current_pose_.position.y;
+                    collision_position_.position.z = current_pose_.position.z;
+                    collision_position_.orientation = current_pose_.orientation;
+                    
+                    return false;
+                }
+            }
+            
+            check_distance += step;
+        }
+    }
+    
+    return true; // No collision detected within lookahead range
+}
+
+void PathPlannerNode::handle_collision_with_continued_tracking(int current_waypoint_idx, int collision_waypoint_idx) {
+    if (collision_waypoint_idx <= current_waypoint_idx || collision_waypoint_idx >= static_cast<int>(current_path_.size())) {
+        // Collision is too close or invalid, use immediate stop
+        RCLCPP_WARN(get_logger(), "Collision too close! Stopping trajectory immediately and requesting replan.");
+        request_replan();
+        return;
+    }
+    
+    // Calculate safe stopping waypoint (a few waypoints before collision)
+    int safety_buffer_waypoints = std::max(1, static_cast<int>(0.5 / collision_check_step_)); // ~0.5m buffer
+    int safe_stop_waypoint_idx = std::max(current_waypoint_idx + 1, collision_waypoint_idx - safety_buffer_waypoints);
+    
+    if (safe_stop_waypoint_idx >= collision_waypoint_idx) {
+        // Not enough buffer space, immediate stop
+        RCLCPP_WARN(get_logger(), "Insufficient buffer space for safe stop! Stopping trajectory immediately.");
+        request_replan();
+        return;
+    }
+    
+    // Create truncated path up to safe stopping point
+    std::vector<POSE> safe_path(current_path_.begin(), current_path_.begin() + safe_stop_waypoint_idx + 1);
+    
+    // Publish truncated path to allow continued tracking to safe point
+    nav_msgs::msg::Path safe_path_msg = poses_to_path(safe_path);
+    path_pub_->publish(safe_path_msg);
+    
+    RCLCPP_INFO(get_logger(), "Collision ahead! Continuing tracking to safe waypoint %d (%.2fm before obstacle), starting background replan...", 
+               safe_stop_waypoint_idx, 
+               (collision_waypoint_idx - safe_stop_waypoint_idx) * collision_check_step_);
+    
+    // Start background replanning from safe stop point to goal
+    // NOTE: We DO NOT publish the replanned path immediately - just calculate it for later use
+    if (current_goal_.position.x != 0.0 || current_goal_.position.y != 0.0 || current_goal_.position.z != 0.0) {
+        RCLCPP_INFO(get_logger(), "Planning new path from safe position to goal [%.3f, %.3f, %.3f] (mode: %s)", 
+                   current_goal_.position.x, current_goal_.position.y, current_goal_.position.z, current_path_mode_.c_str());
+        
+        // Set replan starting position to safe waypoint
+        geometry_msgs::msg::Pose safe_replan_start;
+        safe_replan_start.position.x = safe_path.back().position.x;
+        safe_replan_start.position.y = safe_path.back().position.y;
+        safe_replan_start.position.z = safe_path.back().position.z;
+        safe_replan_start.orientation.w = safe_path.back().orientation.w;
+        safe_replan_start.orientation.x = safe_path.back().orientation.x;
+        safe_replan_start.orientation.y = safe_path.back().orientation.y;
+        safe_replan_start.orientation.z = safe_path.back().orientation.z;
+        
+        // Store backup path information for background replanning
+        backup_current_path_ = current_path_;
+        backup_current_goal_ = current_goal_;
+        backup_current_mode_ = current_path_mode_;
+        
+        // Create a timer to execute background replanning without immediately publishing
+        if (!background_replan_timer_) {
+            background_replan_timer_ = create_wall_timer(
+                std::chrono::milliseconds(100), // Short delay to allow trajectory to advance
+                [this, safe_replan_start]() {
+                    execute_background_replan(safe_replan_start);
+                });
+        }
+    } else {
+        RCLCPP_WARN(get_logger(), "No valid goal for background replan");
+    }
+}
+
+void PathPlannerNode::execute_background_replan(const geometry_msgs::msg::Pose& replan_start_pose) {
+    // Stop the timer to prevent repeated calls
+    if (background_replan_timer_) {
+        background_replan_timer_->cancel();
+        background_replan_timer_.reset();
+    }
+    
+    RCLCPP_INFO(get_logger(), "Executing background replan from safe position");
+    
+    // Temporarily override current pose for replanning
+    geometry_msgs::msg::Pose original_pose = current_pose_;
+    current_pose_ = replan_start_pose;
+    
+    // Store original path state
+    std::vector<POSE> original_path = current_path_;
+    geometry_msgs::msg::Pose original_goal = current_goal_;
+    std::string original_mode = current_path_mode_;
+    
+    // Restore backed up goal and mode for replanning
+    current_goal_ = backup_current_goal_;
+    current_path_mode_ = backup_current_mode_;
+    
+    bool replan_success = false;
+    
+    // Handle specific replan logic per mode
+    if (backup_current_mode_ == "cover" && coverage_active_) {
+        // For coverage, restart current segment planning
+        plan_segment_to_next_vertex();
+        replan_success = !current_path_.empty();
+    } else {
+        // For flyto, circle, and other modes, standard replan
+        plan_path_to_goal(backup_current_goal_);
+        replan_success = !current_path_.empty();
+    }
+    
+    if (replan_success) {
+        RCLCPP_INFO(get_logger(), "Background replan successful! New path has %zu waypoints", current_path_.size());
+        // The new path is already stored in current_path_ and will be published by plan_path_to_goal
+        // Now we can safely publish it as the drone should have reached the safe point
+        nav_msgs::msg::Path replanned_path_msg = poses_to_path(current_path_);
+        path_pub_->publish(replanned_path_msg);
+    } else {
+        RCLCPP_WARN(get_logger(), "Background replan failed! Restoring original path state");
+        // Restore original state if replanning failed
+        current_path_ = original_path;
+        current_goal_ = original_goal;
+        current_path_mode_ = original_mode;
+    }
+    
+    // Restore original pose
+    current_pose_ = original_pose;
+}
+
+void PathPlannerNode::clear_navigation_state() {
+    // Clear the current goal and reset counters
+    current_goal_.position.x = 0.0;
+    current_goal_.position.y = 0.0;
+    current_goal_.position.z = 0.0;
+    current_replan_attempts_ = 0;
+    coverage_replan_attempts_ = 0;
+    coverage_active_ = false;
+    
+    // Clear path execution state
+    path_being_executed_ = false;
+    current_path_.clear();
+    
+    // Publish empty path to stop trajectory execution
+    nav_msgs::msg::Path empty_path;
+    empty_path.header.stamp = this->get_clock()->now();
+    empty_path.header.frame_id = reference_frame_;
+    path_pub_->publish(empty_path);
+    raw_path_pub_->publish(empty_path);
+    optimized_path_pub_->publish(empty_path);
+    
+    planner_status_ = "MAX_REPLAN_EXCEEDED";
+    RCLCPP_WARN(get_logger(), "Navigation cleared. Send a new goal via: ros2 topic pub /move_base_simple/goal geometry_msgs/msg/PoseStamped ...");
 }
 
 int main(int argc, char* argv[]) {
