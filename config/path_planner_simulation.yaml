@@ -28,15 +28,15 @@ path_planner_node:
     collision_check_step: 0.1   # meters - distance between collision check points
     collision_lookahead_distance: 3.0  # meters - lookahead distance for collision checking
     
-    # # traj_interp
-    # enable_collision_checking: true
-    # enable_online_collision_checking: false # Disable for classic architecture test
-    # use_local_planner: false      # Use original trajectory_interpolator
+    # traj_interp
+    enable_collision_checking: true
+    enable_online_collision_checking: false # Disable for classic architecture test
+    use_local_planner: false      # Use original trajectory_interpolator
     
     # local_trajectory_interpolator
-    enable_collision_checking: false
-    enable_online_collision_checking: true # Disable for classic architecture test
-    use_local_planner: true      # Use original trajectory_interpolator
+    # enable_collision_checking: false
+    # enable_online_collision_checking: true # Disable for classic architecture test
+    # use_local_planner: true      # Use original trajectory_interpolator
     
     # Workspace bounds (meters) - match trajectory_planner simulation bounds exactly
     workspace_x_min: -0.5
