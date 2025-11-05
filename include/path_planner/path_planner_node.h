@@ -145,6 +145,8 @@ private:
     void insert_safe_segment(const POSE& a, const POSE& b, PATH_PLANNER* planner, std::vector<POSE>& path, double step, int depth, int max_depth = 10);
     bool is_position_in_unknown_area(double x, double y, double z);
     void plan_segment_to_next_vertex();
+    int calculate_adaptive_coverage_columns(double zone_width, double zone_length);
+
     
     // Helper functions
     void plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pose);

@@ -628,8 +628,10 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
                     RCLCPP_INFO(get_logger(), "🤖 Local planner active - sending complete boustrophedon path (local planner will handle obstacle avoidance)");
                     
                     // 1. Genera il path bustrofedico completo
-                    double coverage_width = robot_radius_ * 2.0;
-                    int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
+                    // double coverage_width = robot_radius_ * 2.0;
+                    // int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
+                    // zone_columns_ = columns;
+                    int columns = calculate_adaptive_coverage_columns(zone_width_, zone_length_);
                     zone_columns_ = columns;
                     
                     auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_);
@@ -663,10 +665,12 @@ void PathPlannerNode::plan_path_to_goal(const geometry_msgs::msg::Pose& goal_pos
                     
                     // Genera e filtra i vertici SOLO una volta (nuovo goal)
                     if (is_new_goal || bustrofedon_vertices_.empty()) {
-                        double coverage_width = robot_radius_ * 2.0;
-                        int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
+                        // double coverage_width = robot_radius_ * 2.0;
+                        // int columns = std::max(1, static_cast<int>(std::round(zone_width_ / coverage_width)));
+                        // zone_columns_ = columns;
+                        int columns = calculate_adaptive_coverage_columns(zone_width_, zone_length_);
                         zone_columns_ = columns;
-
+                        
                         auto cover_path = generate_boustrophedon_path(start_pose, zone_length_, zone_width_, zone_columns_);
                         auto safe_cover = nudge_and_filter_path(cover_path.poses, planner_.get());
 
@@ -1220,6 +1224,34 @@ void PathPlannerNode::publish_collision_marker(const geometry_msgs::msg::Point& 
     marker.lifetime = rclcpp::Duration::from_seconds(1.0);
     
     collision_marker_pub_->publish(marker);
+}
+
+int PathPlannerNode::calculate_adaptive_coverage_columns(double zone_width, double zone_length) {
+    // Calcolo base usando il raggio del robot
+    double base_coverage_width = robot_radius_ * 2.0;
+    int base_columns = std::max(1, static_cast<int>(std::round(zone_width / base_coverage_width)));
+    
+    // Per zone fino a 10x20m, usa una scala più semplice e conservativa
+    double zone_area = zone_width * zone_length;
+    double reduction_factor;
+    
+    if (zone_area <= 25.0) {          // Zone piccole (≤5x5m)
+        reduction_factor = 1.0;        // Mantieni dettaglio completo
+    } else if (zone_area <= 100.0) {  // Zone medie (5x5 - 10x10m)  
+        reduction_factor = 0.7;        // Riduci moderatamente
+    } else {                          // Zone grandi (10x10 - 10x20m)
+        reduction_factor = 0.5;        // Riduci della metà
+    }
+    
+    // Applica la riduzione con limiti ragionevoli
+    int optimized_columns = std::max(3, static_cast<int>(base_columns * reduction_factor));
+    optimized_columns = std::min(optimized_columns, 8); // Max 8 passaggi per zone 10x20
+    
+    RCLCPP_INFO(get_logger(), "Coverage: %.1fx%.1fm → %d colonne (era %d, riduzione %.0f%%)", 
+                zone_width, zone_length, optimized_columns, base_columns, 
+                (1.0 - reduction_factor) * 100);
+    
+    return optimized_columns;
 }
 
 void PathPlannerNode::collision_check_timer_callback() {
