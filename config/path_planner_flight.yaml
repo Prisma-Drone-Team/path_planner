@@ -25,7 +25,17 @@ path_planner_node:
     # Collision checking parameters
     collision_check_rate: 5.0   # Hz - frequency of collision checking
     collision_check_step: 0.1   # meters - distance between collision check points
+    collision_lookahead_distance: 3.0  # meters - lookahead distance for collision checking
+    
+    # traj_interp
     enable_collision_checking: true
+    enable_online_collision_checking: false # Disable for classic architecture test
+    use_local_planner: false      # Use original trajectory_interpolator
+    
+    # local_trajectory_interpolator
+    # enable_collision_checking: false
+    # enable_online_collision_checking: true # Disable for classic architecture test
+    # use_local_planner: true      # Use original trajectory_interpolator
     
     # Workspace bounds (meters) - match trajectory_planner real bounds
     workspace_x_min: -0.5
@@ -34,10 +44,9 @@ path_planner_node:
     workspace_y_max: 10.5
     workspace_z_min: 1.2
     workspace_z_max: 2.0
-    collision_lookahead_distance: 3.0
     
     # Visualization parameters
-    enable_visualization: false 
+    enable_visualization: true 
     visualization_frame: "drone/map"
     reference_frame: "drone/map"
 
