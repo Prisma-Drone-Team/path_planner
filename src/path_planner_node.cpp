@@ -120,7 +120,8 @@ PathPlannerNode::PathPlannerNode()
         odometry_topic_, qos, std::bind(&PathPlannerNode::odometry_callback, this, std::placeholders::_1));
 
     octomap_sub_ = this->create_subscription<octomap_msgs::msg::Octomap>(
-        octomap_topic_, 10, std::bind(&PathPlannerNode::octomap_callback, this, std::placeholders::_1));
+        octomap_topic_, rclcpp::QoS(10).transient_local(),
+        std::bind(&PathPlannerNode::octomap_callback, this, std::placeholders::_1));
 
     // initialpose_sub_ = this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
     //     initialpose_topic_, 10, std::bind(&PathPlannerNode::initialpose_callback, this, std::placeholders::_1));
@@ -231,7 +232,17 @@ void PathPlannerNode::goal_callback(const geometry_msgs::msg::PoseStamped::Share
     path_pub_->publish(empty_path);
     // ------------------------------------
 
-    pending_goal_ = *msg;
+    // Transform goal to reference_frame_
+    try {
+        pending_goal_ = tf_buffer_->transform(*msg, reference_frame_, tf2::durationFromSec(0.1));
+        RCLCPP_INFO(get_logger(), "Goal transformed to '%s': [%.3f, %.3f, %.3f]", 
+                    reference_frame_.c_str(), pending_goal_.pose.position.x, pending_goal_.pose.position.y, pending_goal_.pose.position.z);
+    } catch (tf2::TransformException &ex) {
+        RCLCPP_WARN(get_logger(), "Could not transform goal from %s to %s: %s", 
+                    msg->header.frame_id.c_str(), reference_frame_.c_str(), ex.what());
+        pending_goal_ = *msg; // fallback
+    }
+    
     goal_pending_ = true;
     try_plan_path();
 }
