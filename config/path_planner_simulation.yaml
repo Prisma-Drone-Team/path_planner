@@ -15,12 +15,12 @@ path_planner_node:
     initialpose_topic: "/initialpose"
     
         # Planning parameters
-    planning_timeout: 5.0
+    planning_timeout: 8.0
     robot_radius: 0.4
-    safety_margin: 0.05         # Additional safety margin for collision avoidance
+    safety_margin: 0.20         # Additional safety margin for collision avoidance
     verbose_planning: true
-    rrt_range: 2.0              # Maximum distance for RRT connections (smaller = more segments)
-    optimization_delta: 0.1     # Path optimization step size (smaller = less aggressive optimization, more segments)
+    rrt_range: 0.8              # Smaller range = finer tree expansions = less zigzag in narrow corridors
+    optimization_delta: 0.05    # Tighter shortcutting step for more aggressive path straightening
     max_replan_attempts: 5      # Maximum number of replan attempts before requesting new goal
     
     # Collision checking parameters
